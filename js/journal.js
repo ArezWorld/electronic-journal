@@ -1,0 +1,743 @@
+/*
+ * journal.js — «мозг» электронного журнала.
+ *
+ * Здесь нет работы с HTML и DOM. Только:
+ *   • создание демонстрационных занятий и отметок;
+ *   • сохранение и загрузка из localStorage;
+ *   • расчёт среднего балла, посещаемости и зоны риска;
+ *   • небольшие помощники для дат и чисел.
+ *
+ * Наружу отдаётся объект window.JOURNAL.
+ */
+(function () {
+  'use strict';
+
+  const DATA = window.JOURNAL_DATA;
+  const STORAGE_KEY = 'ejournal_v1';
+  const DATA_KEY = 'ejournal_data_v1';
+  const STATE_VERSION = 1;
+  const DATA_KEYS = ['DEPARTMENTS', 'TEACHERS', 'GROUPS', 'DISCIPLINES', 'SCHEDULE', 'BELLS', 'DAY_PAIRS'];
+
+  let dataStorageAvailable = true;
+
+  /* Исходные справочники на случай сброса изменений из админки. */
+  const INITIAL_DATA = {};
+  DATA_KEYS.forEach(function (key) { INITIAL_DATA[key] = JSON.parse(JSON.stringify(DATA[key])); });
+
+  function cloneData(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function applyDataSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    DATA_KEYS.forEach(function (key) {
+      if (snapshot[key] !== undefined) DATA[key] = cloneData(snapshot[key]);
+    });
+  }
+
+  /* Изменения из админ-панели хранятся отдельно от журнала. */
+  try {
+    const rawData = window.localStorage.getItem(DATA_KEY);
+    if (rawData) applyDataSnapshot(JSON.parse(rawData));
+  } catch (error) {
+    dataStorageAvailable = false;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Быстрые справочники по id (пересобираются после правок в админке)   */
+  /* ------------------------------------------------------------------ */
+
+  let groupById = {};
+  let teacherById = {};
+  let disciplineById = {};
+  let departmentById = {};
+  let studentById = {};
+
+  function rebuildLookups() {
+    groupById = {};
+    teacherById = {};
+    disciplineById = {};
+    departmentById = {};
+    studentById = {};
+
+    DATA.GROUPS.forEach(function (group) {
+      groupById[group.id] = group;
+      (group.students || []).forEach(function (student) {
+        studentById[student.id] = { student: student, group: group };
+      });
+    });
+    DATA.TEACHERS.forEach(function (teacher) { teacherById[teacher.id] = teacher; });
+    DATA.DISCIPLINES.forEach(function (discipline) { disciplineById[discipline.id] = discipline; });
+    DATA.DEPARTMENTS.forEach(function (department) { departmentById[department.id] = department; });
+  }
+  rebuildLookups();
+
+  function saveData() {
+    try {
+      const snapshot = {};
+      DATA_KEYS.forEach(function (key) { snapshot[key] = DATA[key]; });
+      window.localStorage.setItem(DATA_KEY, JSON.stringify(snapshot));
+      dataStorageAvailable = true;
+    } catch (error) {
+      dataStorageAvailable = false;
+    }
+  }
+
+  function resetData() {
+    applyDataSnapshot(INITIAL_DATA);
+    rebuildLookups();
+    try {
+      window.localStorage.removeItem(DATA_KEY);
+      dataStorageAvailable = true;
+    } catch (error) {
+      dataStorageAvailable = false;
+    }
+    return DATA;
+  }
+
+  function getGroup(id) { return groupById[id] || null; }
+  function getTeacher(id) { return teacherById[id] || null; }
+  function getDiscipline(id) { return disciplineById[id] || null; }
+  function getDepartment(id) { return departmentById[id] || null; }
+  function findStudent(id) { return studentById[id] || null; }
+
+  function getDisciplinesForGroup(groupId) {
+    return DATA.DISCIPLINES.filter(function (d) { return d.groups.indexOf(groupId) !== -1; });
+  }
+
+  function getLessonsFor(groupId, disciplineId, state) {
+    return state.lessons
+      .filter(function (lesson) {
+        return lesson.groupId === groupId && lesson.disciplineId === disciplineId;
+      })
+      .sort(compareLessons);
+  }
+
+  function compareLessons(a, b) {
+    return (
+      a.date.localeCompare(b.date) ||
+      a.pair - b.pair ||
+      a.groupId.localeCompare(b.groupId) ||
+      a.disciplineId.localeCompare(b.disciplineId)
+    );
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Даты, числа, склонения                                              */
+  /* ------------------------------------------------------------------ */
+
+  function startOfDay(date) {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  }
+
+  function toISO(date) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + d;
+  }
+
+  function parseISO(iso) {
+    const parts = String(iso).split('-').map(Number);
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+  }
+
+  function addDays(date, amount) {
+    const result = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    result.setDate(result.getDate() + amount);
+    return result;
+  }
+
+  /* 1 — понедельник, 2 — вторник, … 6 — суббота, 7 — воскресенье */
+  function dayNumber(date) {
+    const day = date.getDay();
+    return day === 0 ? 7 : day;
+  }
+
+  /* Даты понедельника–субботы текущей учебной недели. */
+  function getWeekDates(baseDate) {
+    const today = startOfDay(baseDate || new Date());
+    const dn = dayNumber(today);
+    const monday = dn === 7 ? addDays(today, 1) : addDays(today, 1 - dn);
+    return [1, 2, 3, 4, 5, 6].map(function (n) { return addDays(monday, n - 1); });
+  }
+
+  function formatNumber(value, digits) {
+    if (value === null || value === undefined || Number.isNaN(value)) return '—';
+    return Number(value).toFixed(digits === undefined ? 1 : digits).replace('.', ',');
+  }
+
+  function plural(n, one, few, many) {
+    const n10 = Math.abs(n) % 10;
+    const n100 = Math.abs(n) % 100;
+    if (n10 === 1 && n100 !== 11) return one;
+    if (n10 >= 2 && n10 <= 4 && (n100 < 10 || n100 >= 20)) return few;
+    return many;
+  }
+
+  /* Пары, которые проводятся в конкретный день недели (1 — Пн … 6 — Сб). */
+  function getDayPairs(dayId) {
+    const pairs = DATA.DAY_PAIRS[dayId];
+    return pairs ? pairs.slice() : [];
+  }
+
+  function getDayBells(dayId) {
+    return getDayPairs(dayId).map(function (pair) {
+      return DATA.BELLS.find(function (bell) { return bell.pair === pair; });
+    }).filter(Boolean);
+  }
+
+  /* Время пары с учётом дня недели. Для дня без этой пары вернёт null. */
+  function getBell(pair, dayId) {
+    const bell = DATA.BELLS.find(function (b) { return b.pair === pair; });
+    if (!bell) return null;
+    if (dayId !== undefined && dayId !== null) {
+      const pairs = DATA.DAY_PAIRS[dayId] || [];
+      if (pairs.indexOf(pair) === -1) return null;
+    }
+    return bell;
+  }
+
+  function getPairRoman(pair) {
+    const bell = DATA.BELLS.find(function (b) { return b.pair === pair; });
+    return bell ? bell.roman : String(pair);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Генерация демонстрационных данных                                   */
+  /*                                                                     */
+  /* Генератор детерминированный: при одинаковой дате получится одинаковый */
+  /* журнал. Занятия стоят на последних шести датах, когда дисциплина     */
+  /* идёт по демонстрационному расписанию.                               */
+  /* ------------------------------------------------------------------ */
+
+  const ABILITY = [0.95, 0.9, 0.86, 0.82, 0.93, 0.7, 0.88, 0.8, 0.95, 0.48, 0.85, 0.91];
+  const ATTEND = [0.985, 0.97, 0.96, 0.95, 0.975, 0.69, 0.96, 0.96, 0.97, 0.59, 0.95, 0.97];
+
+  function hash01(text) {
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return ((hash >>> 0) % 100000) / 100000;
+  }
+
+  function seedAttendance(student, studentIndex, lesson, lessonIndex) {
+    /* Два студента в каждой группе специально показывают зону риска. */
+    if (studentIndex === 9) {
+      /* Критическая зона: много пропусков, низкая посещаемость. */
+      let mark = ['absent', 'present', 'absent', 'absent', 'excused', 'present'][lessonIndex % 6];
+      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|risk-convert') < 0.5) mark = 'excused';
+      return mark;
+    }
+    if (studentIndex === 5) {
+      /* Зона риска: посещаемость около 67% и 1–3 неуважительных пропуска. */
+      let mark = ['present', 'absent', 'present', 'present', 'excused', 'late'][lessonIndex % 6];
+      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|risk-convert') < 0.65) mark = 'excused';
+      return mark;
+    }
+
+    /* Остальные студенты в основном посещают занятия; бывают опоздания и уважительные пропуски. */
+    const probability = ATTEND[studentIndex % ATTEND.length];
+    const miss = 1 - probability;
+    const roll = hash01(student.id + '|' + lesson.id + '|attendance');
+    if (roll < miss * 0.55) return 'excused';
+    if (roll < miss) return 'late';
+    return 'present';
+  }
+
+  function seedGrade(student, studentIndex, lesson, mark) {
+    if (lesson.type === 'lecture') return null;
+    if (mark === 'excused') return null;
+
+    const roll = hash01(student.id + '|' + lesson.id + '|grade');
+    const hasGradeRoll = hash01(student.id + '|' + lesson.id + '|has-grade');
+    const hasGradeChance = lesson.type === 'lab' ? 0.9 : 0.82;
+
+    if (mark === 'absent') {
+      /* На пропущенной практике иногда стоит «2» — как фиксация неаттестации. */
+      if (roll >= 0.2) return null;
+    } else if (hasGradeRoll >= hasGradeChance) {
+      return null;
+    }
+
+    const ability = ABILITY[studentIndex % ABILITY.length];
+    const penalty = mark === 'absent' ? -0.16 : mark === 'late' ? -0.05 : 0;
+    const adjusted = ability + (roll - 0.5) * 0.28 + penalty;
+
+    if (adjusted >= 0.84) return 5;
+    if (adjusted >= 0.7) return 4;
+    if (adjusted >= 0.54) return 3;
+    return 2;
+  }
+
+  function seedNote(student, lesson, mark) {
+    const roll = hash01(student.id + '|' + lesson.id + '|note');
+    if (mark === 'excused' && roll < 0.55) return 'По справке';
+    if (mark === 'late' && roll < 0.3) return 'Опоздание на 10 минут';
+    return '';
+  }
+
+  function createSeedState(now) {
+    const today = startOfDay(now || new Date());
+    const lessons = [];
+    const records = {};
+
+    DATA.GROUPS.forEach(function (group) {
+      const slots = DATA.SCHEDULE[group.id] || [];
+      const slotsByDiscipline = {};
+
+      slots.forEach(function (slot) {
+        if (!slotsByDiscipline[slot.disciplineId]) slotsByDiscipline[slot.disciplineId] = [];
+        slotsByDiscipline[slot.disciplineId].push(slot);
+      });
+
+      Object.keys(slotsByDiscipline).forEach(function (disciplineId) {
+        const discipline = getDiscipline(disciplineId);
+        if (!discipline) return;
+
+        const disciplineSlots = slotsByDiscipline[disciplineId];
+
+        /* Собираем все прошедшие даты, когда эта дисциплина стоит в сетке. */
+        const events = [];
+        for (let back = 0; back < 84; back++) {
+          const date = addDays(today, -back);
+          const dn = dayNumber(date);
+          if (dn > 6) continue;
+          disciplineSlots.forEach(function (slot, slotIndex) {
+            if (slot.day === dn) {
+              events.push({ date: toISO(date), slot: slot, slotIndex: slotIndex });
+            }
+          });
+        }
+        events.sort(function (a, b) {
+          return a.date.localeCompare(b.date) || a.slot.pair - b.slot.pair;
+        });
+
+        /* Берём по 3 последних даты для каждого слота — всего 6 занятий. */
+        const perSlot = Math.max(1, Math.floor(6 / disciplineSlots.length));
+        const used = disciplineSlots.map(function () { return 0; });
+        const picked = [];
+        for (let i = events.length - 1; i >= 0 && picked.length < 6; i--) {
+          const event = events[i];
+          if (used[event.slotIndex] < perSlot) {
+            used[event.slotIndex]++;
+            picked.push(event);
+          }
+        }
+        picked.sort(function (a, b) {
+          return a.date.localeCompare(b.date) || a.slot.pair - b.slot.pair;
+        });
+
+        picked.forEach(function (event, lessonIndex) {
+          const lesson = {
+            id: group.id + '-' + disciplineId + '-' + event.date + '-' + event.slot.pair,
+            groupId: group.id,
+            disciplineId: disciplineId,
+            date: event.date,
+            pair: event.slot.pair,
+            type: event.slot.type,
+            room: event.slot.room,
+            topic: (discipline.topics && discipline.topics.length)
+              ? discipline.topics[lessonIndex % discipline.topics.length]
+              : 'Тема не указана'
+          };
+          lessons.push(lesson);
+
+          const lessonRecords = {};
+          group.students.forEach(function (student, studentIndex) {
+            const mark = seedAttendance(student, studentIndex, lesson, lessonIndex);
+            const grade = seedGrade(student, studentIndex, lesson, mark);
+            const note = seedNote(student, lesson, mark);
+            lessonRecords[student.id] = { grade: grade, mark: mark, note: note };
+          });
+          records[lesson.id] = lessonRecords;
+        });
+      });
+    });
+
+    lessons.sort(compareLessons);
+    return { version: STATE_VERSION, lessons: lessons, records: records };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* localStorage                                                        */
+  /* ------------------------------------------------------------------ */
+
+  let storageAvailable = true;
+
+  function isValidState(state) {
+    return Boolean(
+      state &&
+      state.version === STATE_VERSION &&
+      Array.isArray(state.lessons) &&
+      state.records &&
+      typeof state.records === 'object'
+    );
+  }
+
+  function loadState() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (isValidState(parsed)) return parsed;
+      }
+    } catch (error) {
+      storageAvailable = false;
+    }
+
+    const seeded = createSeedState();
+    saveState(seeded);
+    return seeded;
+  }
+
+  function saveState(state) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      storageAvailable = true;
+    } catch (error) {
+      storageAvailable = false;
+    }
+  }
+
+  function resetState() {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch (error) {
+      storageAvailable = false;
+    }
+    const seeded = createSeedState();
+    saveState(seeded);
+    return seeded;
+  }
+
+  function isStorageAvailable() {
+    return storageAvailable && dataStorageAvailable;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Расчёты журнала                                                     */
+  /* ------------------------------------------------------------------ */
+
+  function getRecord(state, lessonId, studentId) {
+    const lessonRecords = state.records[lessonId];
+    return lessonRecords && lessonRecords[studentId] ? lessonRecords[studentId] : null;
+  }
+
+  /*
+   * Итоги одного студента по переданному списку занятий.
+   * Посещаемость = (присутствовал + опоздал) / отмеченные занятия.
+   * Занятия без отметки посещения в знаменатель не попадают.
+   */
+  function getStudentStats(state, studentId, lessons) {
+    let gradeSum = 0;
+    let gradeCount = 0;
+    let marked = 0;
+    let attended = 0;
+    let present = 0;
+    let late = 0;
+    let unexcused = 0;
+    let excused = 0;
+    let unmarked = 0;
+
+    lessons.forEach(function (lesson) {
+      const record = getRecord(state, lesson.id, studentId);
+      const hasMark = record && record.mark;
+      const hasGrade = record && (record.grade === 2 || record.grade === 3 || record.grade === 4 || record.grade === 5);
+
+      if (hasGrade) {
+        gradeSum += record.grade;
+        gradeCount++;
+      }
+
+      if (hasMark) {
+        marked++;
+        if (record.mark === 'present') { present++; attended++; }
+        else if (record.mark === 'late') { late++; attended++; }
+        else if (record.mark === 'absent') { unexcused++; }
+        else if (record.mark === 'excused') { excused++; }
+      } else {
+        unmarked++;
+      }
+    });
+
+    return {
+      gradeSum: gradeSum,
+      gradeCount: gradeCount,
+      avgGrade: gradeCount ? gradeSum / gradeCount : null,
+      marked: marked,
+      attended: attended,
+      attendancePct: marked ? Math.round((attended / marked) * 100) : null,
+      present: present,
+      late: late,
+      unexcused: unexcused,
+      excused: excused,
+      unmarked: unmarked,
+      total: lessons.length
+    };
+  }
+
+  function getLessonStats(state, lesson, students) {
+    let gradeSum = 0;
+    let gradeCount = 0;
+    let marked = 0;
+    let attended = 0;
+    let unexcused = 0;
+    let excused = 0;
+
+    students.forEach(function (student) {
+      const record = getRecord(state, lesson.id, student.id);
+      if (!record) return;
+      if (typeof record.grade === 'number') {
+        gradeSum += record.grade;
+        gradeCount++;
+      }
+      if (record.mark) {
+        marked++;
+        if (record.mark === 'present' || record.mark === 'late') attended++;
+        else if (record.mark === 'absent') unexcused++;
+        else if (record.mark === 'excused') excused++;
+      }
+    });
+
+    return {
+      avgGrade: gradeCount ? gradeSum / gradeCount : null,
+      gradeCount: gradeCount,
+      marked: marked,
+      attended: attended,
+      attendancePct: marked ? Math.round((attended / marked) * 100) : null,
+      unexcused: unexcused,
+      excused: excused,
+      total: students.length
+    };
+  }
+
+  function evaluateRisk(stats) {
+    const veryLowAttendance = stats.attendancePct !== null && stats.attendancePct < 60;
+    const lowAttendance = stats.attendancePct !== null && stats.attendancePct < 75;
+    const veryLowGrade = stats.avgGrade !== null && stats.avgGrade < 3.0;
+    const lowGrade = stats.avgGrade !== null && stats.avgGrade < 3.5;
+
+    if (veryLowAttendance || veryLowGrade || stats.unexcused >= 4) return 'critical';
+    if (lowAttendance || lowGrade || stats.unexcused >= 2) return 'risk';
+    return 'ok';
+  }
+
+  function buildReasons(stats) {
+    const reasons = [];
+    if (stats.attendancePct !== null && stats.attendancePct < 60) reasons.push('посещаемость ниже 60%');
+    else if (stats.attendancePct !== null && stats.attendancePct < 75) reasons.push('посещаемость ниже 75%');
+    if (stats.avgGrade !== null && stats.avgGrade < 3.0) reasons.push('средний балл ниже 3,0');
+    else if (stats.avgGrade !== null && stats.avgGrade < 3.5) reasons.push('средний балл ниже 3,5');
+    if (stats.unexcused >= 2) reasons.push(stats.unexcused + ' ' + plural(stats.unexcused, 'неуважительный пропуск', 'неуважительных пропуска', 'неуважительных пропусков'));
+    return reasons;
+  }
+
+  function getJournalStats(state, groupId, disciplineId) {
+    const group = getGroup(groupId);
+    if (!group) {
+      return { lessonsCount: 0, studentsCount: 0, avgGrade: null, gradeCount: 0, attendancePct: null, marked: 0, attended: 0, riskCount: 0, criticalCount: 0 };
+    }
+    const lessons = getLessonsFor(groupId, disciplineId, state);
+    let gradeSum = 0;
+    let gradeCount = 0;
+    let marked = 0;
+    let attended = 0;
+    let riskCount = 0;
+    let criticalCount = 0;
+
+    group.students.forEach(function (student) {
+      const stats = getStudentStats(state, student.id, lessons);
+      const risk = evaluateRisk(stats);
+      gradeSum += stats.gradeSum;
+      gradeCount += stats.gradeCount;
+      marked += stats.marked;
+      attended += stats.attended;
+      if (risk === 'risk') riskCount++;
+      if (risk === 'critical') { riskCount++; criticalCount++; }
+    });
+
+    return {
+      lessonsCount: lessons.length,
+      studentsCount: group.students.length,
+      avgGrade: gradeCount ? gradeSum / gradeCount : null,
+      gradeCount: gradeCount,
+      attendancePct: marked ? Math.round((attended / marked) * 100) : null,
+      marked: marked,
+      attended: attended,
+      riskCount: riskCount,
+      criticalCount: criticalCount
+    };
+  }
+
+  /*
+   * Строки для аналитики: все студенты выбранной группы (или всех групп)
+   * со средним баллом, посещаемостью и статусом риска.
+   */
+  function getStudentAnalytics(state, groupId) {
+    const groups = groupId === 'all' ? DATA.GROUPS : [getGroup(groupId)].filter(Boolean);
+    const rows = [];
+
+    groups.forEach(function (group) {
+      const lessons = state.lessons.filter(function (lesson) { return lesson.groupId === group.id; });
+      group.students.forEach(function (student) {
+        const stats = getStudentStats(state, student.id, lessons);
+        rows.push({
+          student: student,
+          group: group,
+          stats: stats,
+          risk: evaluateRisk(stats),
+          reasons: buildReasons(stats)
+        });
+      });
+    });
+
+    return rows;
+  }
+
+  function getAttentionStudents(state, groupId) {
+    const rows = getStudentAnalytics(state, groupId).filter(function (row) { return row.risk !== 'ok'; });
+    const severity = { critical: 0, risk: 1 };
+    rows.sort(function (a, b) {
+      const bySeverity = severity[a.risk] - severity[b.risk];
+      if (bySeverity !== 0) return bySeverity;
+      const attA = a.stats.attendancePct === null ? 101 : a.stats.attendancePct;
+      const attB = b.stats.attendancePct === null ? 101 : b.stats.attendancePct;
+      if (attA !== attB) return attA - attB;
+      const gradeA = a.stats.avgGrade === null ? 9 : a.stats.avgGrade;
+      const gradeB = b.stats.avgGrade === null ? 9 : b.stats.avgGrade;
+      return gradeA - gradeB;
+    });
+    return rows;
+  }
+
+  function getGradeDistribution(state, groupId) {
+    const distribution = { 5: 0, 4: 0, 3: 0, 2: 0 };
+    const groups = groupId === 'all' ? DATA.GROUPS : [getGroup(groupId)].filter(Boolean);
+
+    groups.forEach(function (group) {
+      state.lessons.forEach(function (lesson) {
+        if (lesson.groupId !== group.id) return;
+        const lessonRecords = state.records[lesson.id] || {};
+        Object.keys(lessonRecords).forEach(function (studentId) {
+          const grade = lessonRecords[studentId].grade;
+          if (grade === 2 || grade === 3 || grade === 4 || grade === 5) distribution[grade]++;
+        });
+      });
+    });
+
+    return distribution;
+  }
+
+  /*
+   * Сводка по выбранной группе или по всем группам — для KPI и графиков.
+   */
+  function getScopeSummary(state, groupId) {
+    const rows = getStudentAnalytics(state, groupId);
+    const distribution = getGradeDistribution(state, groupId);
+    const summary = {
+      studentsCount: rows.length,
+      groupsCount: groupId === 'all' ? DATA.GROUPS.length : 1,
+      avgGrade: null,
+      gradeCount: 0,
+      attendancePct: null,
+      marked: 0,
+      attended: 0,
+      riskCount: 0,
+      criticalCount: 0,
+      riskOnlyCount: 0,
+      distribution: distribution,
+      groupSummaries: []
+    };
+
+    let gradeSum = 0;
+    let gradeCount = 0;
+    let marked = 0;
+    let attended = 0;
+
+    rows.forEach(function (row) {
+      gradeSum += row.stats.gradeSum;
+      gradeCount += row.stats.gradeCount;
+      marked += row.stats.marked;
+      attended += row.stats.attended;
+      if (row.risk === 'critical') summary.criticalCount++;
+      if (row.risk !== 'ok') summary.riskCount++;
+    });
+
+    summary.gradeCount = gradeCount;
+    summary.marked = marked;
+    summary.attended = attended;
+    summary.avgGrade = gradeCount ? gradeSum / gradeCount : null;
+    summary.attendancePct = marked ? Math.round((attended / marked) * 100) : null;
+    summary.riskOnlyCount = summary.riskCount - summary.criticalCount;
+
+    const groups = groupId === 'all' ? DATA.GROUPS : [getGroup(groupId)].filter(Boolean);
+    summary.groupSummaries = groups.map(function (group) {
+      const groupRows = rows.filter(function (row) { return row.group.id === group.id; });
+      let gSum = 0;
+      let gCount = 0;
+      let gMarked = 0;
+      let gAttended = 0;
+      let gRisk = 0;
+      groupRows.forEach(function (row) {
+        gSum += row.stats.gradeSum;
+        gCount += row.stats.gradeCount;
+        gMarked += row.stats.marked;
+        gAttended += row.stats.attended;
+        if (row.risk !== 'ok') gRisk++;
+      });
+      return {
+        group: group,
+        studentsCount: group.students.length,
+        avgGrade: gCount ? gSum / gCount : null,
+        attendancePct: gMarked ? Math.round((gAttended / gMarked) * 100) : null,
+        riskCount: gRisk
+      };
+    });
+
+    return summary;
+  }
+
+  window.JOURNAL = {
+    STORAGE_KEY: STORAGE_KEY,
+    getGroup: getGroup,
+    getTeacher: getTeacher,
+    getDiscipline: getDiscipline,
+    getDepartment: getDepartment,
+    findStudent: findStudent,
+    getDisciplinesForGroup: getDisciplinesForGroup,
+    getLessonsFor: getLessonsFor,
+    compareLessons: compareLessons,
+    createSeedState: createSeedState,
+    loadState: loadState,
+    saveState: saveState,
+    resetState: resetState,
+    rebuildLookups: rebuildLookups,
+    saveData: saveData,
+    resetData: resetData,
+    isStorageAvailable: isStorageAvailable,
+    getRecord: getRecord,
+    getStudentStats: getStudentStats,
+    getLessonStats: getLessonStats,
+    getJournalStats: getJournalStats,
+    getStudentAnalytics: getStudentAnalytics,
+    getAttentionStudents: getAttentionStudents,
+    getGradeDistribution: getGradeDistribution,
+    getScopeSummary: getScopeSummary,
+    evaluateRisk: evaluateRisk,
+    startOfDay: startOfDay,
+    toISO: toISO,
+    parseISO: parseISO,
+    addDays: addDays,
+    dayNumber: dayNumber,
+    getWeekDates: getWeekDates,
+    getDayPairs: getDayPairs,
+    getDayBells: getDayBells,
+    getBell: getBell,
+    getPairRoman: getPairRoman,
+    formatNumber: formatNumber,
+    plural: plural
+  };
+})();

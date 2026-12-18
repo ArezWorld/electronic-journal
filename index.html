@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Электронный журнал</title>
+  <meta name="description" content="Электронный журнал: занятия, оценки, посещаемость, расписание и итоги.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#page">Перейти к содержимому</a>
+
+  <!-- Иконки (спрайт): используются через <svg class="icon"><use href="#i-..."/></svg> -->
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-overview" viewBox="0 0 24 24">
+      <rect x="3" y="3" width="7" height="9" rx="1.5"/>
+      <rect x="14" y="3" width="7" height="5" rx="1.5"/>
+      <rect x="14" y="12" width="7" height="9" rx="1.5"/>
+      <rect x="3" y="16" width="7" height="5" rx="1.5"/>
+    </symbol>
+    <symbol id="i-journal" viewBox="0 0 24 24">
+      <path d="M12 7v14"/>
+      <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>
+    </symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24">
+      <rect x="3" y="4" width="18" height="18" rx="2"/>
+      <path d="M8 2v4"/><path d="M16 2v4"/><path d="M3 10h18"/>
+    </symbol>
+    <symbol id="i-schedule" viewBox="0 0 24 24">
+      <path d="M8 2v4"/><path d="M16 2v4"/>
+      <rect x="3" y="4" width="18" height="18" rx="2"/>
+      <path d="M3 10h18"/>
+      <path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/>
+      <path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/>
+    </symbol>
+    <symbol id="i-analytics" viewBox="0 0 24 24">
+      <path d="M3 3v16a2 2 0 0 0 2 2h16"/>
+      <path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>
+    </symbol>
+    <symbol id="i-directory" viewBox="0 0 24 24">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+      <circle cx="9" cy="7" r="4"/>
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+      <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+    </symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24">
+      <path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>
+    </symbol>
+    <symbol id="i-close" viewBox="0 0 24 24">
+      <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24">
+      <path d="M5 12h14"/><path d="M12 5v14"/>
+    </symbol>
+    <symbol id="i-download" viewBox="0 0 24 24">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+      <path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>
+    </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24">
+      <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+    </symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24">
+      <rect x="2" y="4" width="20" height="16" rx="2"/>
+      <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+    </symbol>
+    <symbol id="i-external" viewBox="0 0 24 24">
+      <path d="M15 3h6v6"/><path d="M10 14 21 3"/>
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+    </symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24">
+      <path d="M12 20h9"/>
+      <path d="M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.85z"/>
+    </symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24">
+      <path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+      <path d="M10 11v6"/><path d="M14 11v6"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="M20 6 9 17l-5-5"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>
+      <path d="M12 9v4"/><path d="M12 17h.01"/>
+    </symbol>
+    <symbol id="i-cap" viewBox="0 0 24 24">
+      <path d="M21.42 10.92a1 1 0 0 0-.02-1.84L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.83l8.57 3.91a2 2 0 0 0 1.66 0z"/>
+      <path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
+    </symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24">
+      <path d="M20 10c0 4.99-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 14.99 4 10a8 8 0 0 1 16 0"/>
+      <circle cx="12" cy="10" r="3"/>
+    </symbol>
+    <symbol id="i-user" viewBox="0 0 24 24">
+      <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>
+    </symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24">
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+      <path d="M21 3v5h-5"/>
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
+      <path d="M8 16H3v5"/>
+    </symbol>
+    <symbol id="i-book" viewBox="0 0 24 24">
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+    </symbol>
+    <symbol id="i-building" viewBox="0 0 24 24">
+      <rect x="4" y="2" width="16" height="20" rx="2"/>
+      <path d="M9 22v-4h6v4"/>
+      <path d="M8 6h.01"/><path d="M12 6h.01"/><path d="M16 6h.01"/>
+      <path d="M8 10h.01"/><path d="M12 10h.01"/><path d="M16 10h.01"/>
+      <path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/>
+    </symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24">
+      <path d="m12 2 9 5-9 5-9-5 9-5z"/>
+      <path d="m3 12 9 5 9-5"/>
+      <path d="m3 17 9 5 9-5"/>
+    </symbol>
+  </svg>
+
+  <!-- Шапка: тёмно-синяя полоса с логотипом и разделами -->
+  <header class="site-header">
+    <div class="header-row">
+      <div class="header-container">
+        <a class="brand" href="#journal">
+          <span class="brand__plate">
+            <img class="brand__logo" src="assets/img/logo.svg" alt="Логотип" width="108" height="43">
+          </span>
+          <span class="brand__text">
+            <span class="brand__title">Электронный журнал</span>
+          </span>
+        </a>
+        <div class="header-meta">
+          <span class="header-period" id="headerPeriod">2026/2027 учебный год · Осенний семестр</span>
+          <button type="button" class="header-reset" id="resetDataBtn">Сбросить данные</button>
+        </div>
+      </div>
+    </div>
+    <nav class="topnav" aria-label="Разделы журнала">
+      <div class="header-container topnav__inner">
+        <div class="topnav__links">
+          <a class="topnav__item" href="#journal" data-nav="journal">Журнал</a>
+          <a class="topnav__item" href="#schedule" data-nav="schedule">Расписание</a>
+          <a class="topnav__item" href="#directory" data-nav="directory">Справочники</a>
+          <a class="topnav__item" href="#analytics" data-nav="analytics">Итоги</a>
+          <a class="topnav__item topnav__item--admin" href="#admin" data-nav="admin"><span class="topnav__admin-full">Админ-панель</span><span class="topnav__admin-short">Админ</span></a>
+        </div>
+        <div class="topnav__status" id="storageStatus">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="headerStorage">Данные сохраняются в браузере</span>
+        </div>
+      </div>
+    </nav>
+  </header>
+
+  <main id="page" class="page" tabindex="-1"></main>
+
+  <!-- Модальное окно: оценка и посещение -->
+  <div class="modal-backdrop" id="markModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="markModalTitle" tabindex="-1">
+      <div class="modal__head">
+        <div>
+          <div class="modal__eyebrow">Оценка и посещаемость</div>
+          <h2 class="modal__title" id="markModalTitle">Студент</h2>
+          <p class="modal__sub" id="markModalSub"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="markModal" aria-label="Закрыть окно">
+          <svg class="icon"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <form class="modal__body" id="markForm" novalidate>
+        <input type="hidden" id="markStudentId">
+        <input type="hidden" id="markLessonId">
+
+        <fieldset class="choice-group">
+          <legend>Оценка</legend>
+          <div class="grade-options" id="gradeOptions">
+            <button type="button" class="grade-opt" data-grade="5" aria-pressed="false"><strong>5</strong><span>Отлично</span></button>
+            <button type="button" class="grade-opt" data-grade="4" aria-pressed="false"><strong>4</strong><span>Хорошо</span></button>
+            <button type="button" class="grade-opt" data-grade="3" aria-pressed="false"><strong>3</strong><span>Удовл.</span></button>
+            <button type="button" class="grade-opt" data-grade="2" aria-pressed="false"><strong>2</strong><span>Неудовл.</span></button>
+          </div>
+          <p class="field-hint">Нажмите на выбранную оценку ещё раз, чтобы снять её. Для лекций оценка необязательна.</p>
+        </fieldset>
+
+        <fieldset class="choice-group">
+          <legend>Посещение</legend>
+          <div class="att-options" id="attOptions">
+            <button type="button" class="att-opt" data-mark="present" aria-pressed="false">
+              <span class="att-opt__code">+</span>
+              <span class="att-opt__text"><strong>Присутствовал(а)</strong><small>На занятии</small></span>
+            </button>
+            <button type="button" class="att-opt" data-mark="absent" aria-pressed="false">
+              <span class="att-opt__code">Н</span>
+              <span class="att-opt__text"><strong>Неуважительная</strong><small>Пропуск без причины</small></span>
+            </button>
+            <button type="button" class="att-opt" data-mark="excused" aria-pressed="false">
+              <span class="att-opt__code">У</span>
+              <span class="att-opt__text"><strong>Уважительная</strong><small>Справка, болезнь</small></span>
+            </button>
+            <button type="button" class="att-opt" data-mark="late" aria-pressed="false">
+              <span class="att-opt__code">О</span>
+              <span class="att-opt__text"><strong>Опоздание</strong><small>Пришёл(ла) позже</small></span>
+            </button>
+          </div>
+        </fieldset>
+
+        <div class="field">
+          <label class="field__label" for="markNote">Комментарий <span class="opt">— необязательно</span></label>
+          <input class="input" id="markNote" type="text" maxlength="120" placeholder="Например: по справке или опоздание на 10 минут">
+        </div>
+
+        <div class="modal__actions">
+          <button type="button" class="btn btn--ghost-danger" id="markClearBtn">Сбросить поля</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn--ghost" data-close-modal="markModal">Отмена</button>
+          <button type="submit" class="btn btn--primary">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно: занятие -->
+  <div class="modal-backdrop" id="lessonModal" hidden>
+    <div class="modal modal--wide" role="dialog" aria-modal="true" aria-labelledby="lessonModalTitle" tabindex="-1">
+      <div class="modal__head">
+        <div>
+          <div class="modal__eyebrow">Занятие в журнале</div>
+          <h2 class="modal__title" id="lessonModalTitle">Новое занятие</h2>
+          <p class="modal__sub" id="lessonModalSub"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="lessonModal" aria-label="Закрыть окно">
+          <svg class="icon"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <form class="modal__body" id="lessonForm" novalidate>
+        <div class="form-row">
+          <div class="field">
+            <label class="field__label" for="lessonDate">Дата занятия</label>
+            <input class="input" id="lessonDate" type="date" required>
+          </div>
+          <div class="field">
+            <label class="field__label" for="lessonPair">Пара</label>
+            <div class="select-wrap">
+              <select class="input" id="lessonPair" required></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
+            <label class="field__label" for="lessonType">Тип занятия</label>
+            <div class="select-wrap">
+              <select class="input" id="lessonType" required>
+                <option value="lecture">Лекция</option>
+                <option value="practice">Практическое занятие</option>
+                <option value="lab">Лабораторная работа</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="lessonRoom">Аудитория <span class="opt">— необязательно</span></label>
+            <input class="input" id="lessonRoom" type="text" maxlength="20" placeholder="Например, 309">
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="lessonTopic">Тема занятия <span class="opt">— необязательно</span></label>
+          <textarea class="input" id="lessonTopic" rows="2" maxlength="140" placeholder="Например: Реляционная модель данных"></textarea>
+        </div>
+
+        <div class="teacher-line" id="lessonTeacherLine"></div>
+
+        <label class="checkbox" id="lessonMarkAllWrap">
+          <input type="checkbox" id="lessonMarkAll" checked>
+          <span>
+            <strong>Отметить всех присутствующими</strong>
+            <small>Для нового занятия все студенты получат отметку «присутствовал». Потом можно изменить отдельных студентов.</small>
+          </span>
+        </label>
+
+        <div class="modal__error" id="lessonError" role="alert" hidden></div>
+
+        <div class="modal__actions">
+          <button type="button" class="btn btn--ghost-danger" id="lessonDeleteBtn" hidden>Удалить занятие</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn--ghost" data-close-modal="lessonModal">Отмена</button>
+          <button type="submit" class="btn btn--primary" id="lessonSubmitBtn">Добавить занятие</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно админ-панели: общая форма для всех справочников -->
+  <div class="modal-backdrop" id="adminModal" hidden>
+    <div class="modal modal--wide" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle" tabindex="-1">
+      <div class="modal__head">
+        <div>
+          <div class="modal__eyebrow" id="adminModalEyebrow">Админ-панель</div>
+          <h2 class="modal__title" id="adminModalTitle">Редактирование</h2>
+          <p class="modal__sub" id="adminModalSub"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="adminModal" aria-label="Закрыть окно">
+          <svg class="icon"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <form class="modal__body" id="adminForm" novalidate>
+        <div class="admin-form" id="adminFormFields"></div>
+        <div class="modal__error" id="adminFormError" role="alert" hidden></div>
+        <div class="modal__actions">
+          <button type="button" class="btn btn--ghost-danger" id="adminDeleteBtn" hidden>Удалить</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn--ghost" data-close-modal="adminModal">Отмена</button>
+          <button type="submit" class="btn btn--primary" id="adminSubmitBtn">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastRoot" aria-live="polite" aria-atomic="false"></div>
+
+  <noscript>
+    <div class="noscript">Для работы электронного журнала включите JavaScript в браузере.</div>
+  </noscript>
+
+  <!-- Chart.js лежит локально, чтобы графики работали без интернета -->
+  <script src="js/vendor/chart.umd.min.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/journal.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
