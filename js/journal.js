@@ -17,6 +17,27 @@
   const DATA_KEY = 'ejournal_data_v1';
   const STATE_VERSION = 1;
   const DATA_KEYS = ['DEPARTMENTS', 'TEACHERS', 'GROUPS', 'DISCIPLINES', 'SCHEDULE', 'BELLS', 'DAY_PAIRS'];
+  const MARK_VALUES = ['present', 'absent', 'excused', 'late'];
+
+  function validMark(value) {
+    return MARK_VALUES.indexOf(value) !== -1 ? value : null;
+  }
+
+  /* В паре два часа — поэтому у записи всегда две отметки посещения. */
+  function normalizeMarks(marks) {
+    const source = Array.isArray(marks) ? marks : [];
+    return [validMark(source[0]), validMark(source[1])];
+  }
+
+  function getMarks(record) {
+    if (!record) return [null, null];
+    if (Array.isArray(record.marks)) return normalizeMarks(record.marks);
+    if (record.mark) {
+      const legacy = validMark(record.mark);
+      return [legacy, legacy];
+    }
+    return [null, null];
+  }
 
   let dataStorageAvailable = true;
 
@@ -223,47 +244,59 @@
     return ((hash >>> 0) % 100000) / 100000;
   }
 
-  function seedAttendance(student, studentIndex, lesson, lessonIndex) {
+  /* Отметка посещения за один час пары (half = 0 — первый час, 1 — второй). */
+  function seedAttendance(student, studentIndex, lesson, lessonIndex, half) {
+    const step = lessonIndex * 2 + half;
+
     /* Два студента в каждой группе специально показывают зону риска. */
     if (studentIndex === 9) {
-      /* Критическая зона: много пропусков, низкая посещаемость. */
-      let mark = ['absent', 'present', 'absent', 'absent', 'excused', 'present'][lessonIndex % 6];
-      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|risk-convert') < 0.5) mark = 'excused';
+      /* Критическая зона: посещаемость около 33%. */
+      const pattern = ['absent', 'present', 'absent', 'absent', 'excused', 'present', 'absent', 'absent', 'present', 'excused', 'absent', 'present'];
+      let mark = pattern[step % pattern.length];
+      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|' + half + '|risk-convert') < 0.65) mark = 'excused';
       return mark;
     }
     if (studentIndex === 5) {
-      /* Зона риска: посещаемость около 67% и 1–3 неуважительных пропуска. */
-      let mark = ['present', 'absent', 'present', 'present', 'excused', 'late'][lessonIndex % 6];
-      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|risk-convert') < 0.65) mark = 'excused';
+      /* Зона риска: посещаемость около 67%. */
+      const pattern = ['present', 'present', 'absent', 'present', 'excused', 'present', 'late', 'present', 'excused', 'present', 'excused', 'present'];
+      let mark = pattern[step % pattern.length];
+      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|' + half + '|risk-convert') < 0.65) mark = 'excused';
       return mark;
     }
 
     /* Остальные студенты в основном посещают занятия; бывают опоздания и уважительные пропуски. */
     const probability = ATTEND[studentIndex % ATTEND.length];
     const miss = 1 - probability;
-    const roll = hash01(student.id + '|' + lesson.id + '|attendance');
+    const roll = hash01(student.id + '|' + lesson.id + '|' + half + '|attendance');
     if (roll < miss * 0.55) return 'excused';
     if (roll < miss) return 'late';
     return 'present';
   }
 
-  function seedGrade(student, studentIndex, lesson, mark) {
+  function seedGrade(student, studentIndex, lesson, marks) {
     if (lesson.type === 'lecture') return null;
-    if (mark === 'excused') return null;
+    const absentCount = marks.filter(function (mark) { return mark === 'absent'; }).length;
+    const attended = marks.some(function (mark) { return mark === 'present' || mark === 'late'; });
+    const allExcused = marks.every(function (mark) { return mark === 'excused'; });
+    if (allExcused) return null;
 
     const roll = hash01(student.id + '|' + lesson.id + '|grade');
     const hasGradeRoll = hash01(student.id + '|' + lesson.id + '|has-grade');
     const hasGradeChance = lesson.type === 'lab' ? 0.9 : 0.82;
 
-    if (mark === 'absent') {
-      /* На пропущенной практике иногда стоит «2» — как фиксация неаттестации. */
+    if (!attended) {
+      /* Если студент отсутствовал оба часа, на практике иногда стоит «2». */
       if (roll >= 0.2) return null;
     } else if (hasGradeRoll >= hasGradeChance) {
       return null;
     }
 
     const ability = ABILITY[studentIndex % ABILITY.length];
-    const penalty = mark === 'absent' ? -0.16 : mark === 'late' ? -0.05 : 0;
+    let penalty = 0;
+    if (absentCount === 2) penalty = -0.16;
+    else if (absentCount === 1) penalty = -0.08;
+    else if (marks.indexOf('late') !== -1) penalty = -0.04;
+
     const adjusted = ability + (roll - 0.5) * 0.28 + penalty;
 
     if (adjusted >= 0.84) return 5;
@@ -272,10 +305,10 @@
     return 2;
   }
 
-  function seedNote(student, lesson, mark) {
+  function seedNote(student, lesson, marks) {
     const roll = hash01(student.id + '|' + lesson.id + '|note');
-    if (mark === 'excused' && roll < 0.55) return 'По справке';
-    if (mark === 'late' && roll < 0.3) return 'Опоздание на 10 минут';
+    if (marks.indexOf('excused') !== -1 && roll < 0.55) return 'По справке';
+    if (marks.indexOf('late') !== -1 && roll < 0.3) return 'Опоздание на 10 минут';
     return '';
   }
 
@@ -347,10 +380,13 @@
 
           const lessonRecords = {};
           group.students.forEach(function (student, studentIndex) {
-            const mark = seedAttendance(student, studentIndex, lesson, lessonIndex);
-            const grade = seedGrade(student, studentIndex, lesson, mark);
-            const note = seedNote(student, lesson, mark);
-            lessonRecords[student.id] = { grade: grade, mark: mark, note: note };
+            const marks = [
+              seedAttendance(student, studentIndex, lesson, lessonIndex, 0),
+              seedAttendance(student, studentIndex, lesson, lessonIndex, 1)
+            ];
+            const grade = seedGrade(student, studentIndex, lesson, marks);
+            const note = seedNote(student, lesson, marks);
+            lessonRecords[student.id] = { grade: grade, marks: marks, note: note };
           });
           records[lesson.id] = lessonRecords;
         });
@@ -377,12 +413,65 @@
     );
   }
 
+  /* Старые записи с одной отметкой `mark` превращаем в две отметки `marks`. */
+  function migrateState(state) {
+    let changed = false;
+    if (!state.records || typeof state.records !== 'object') {
+      state.records = {};
+      return true;
+    }
+    Object.keys(state.records).forEach(function (lessonId) {
+      const lessonRecords = state.records[lessonId];
+      if (!lessonRecords || typeof lessonRecords !== 'object') {
+        state.records[lessonId] = {};
+        changed = true;
+        return;
+      }
+      Object.keys(lessonRecords).forEach(function (studentId) {
+        const record = lessonRecords[studentId];
+        if (!record || typeof record !== 'object') {
+          delete lessonRecords[studentId];
+          changed = true;
+          return;
+        }
+        let marks;
+        if (Array.isArray(record.marks)) {
+          marks = normalizeMarks(record.marks);
+        } else if (record.mark) {
+          const legacy = validMark(record.mark);
+          marks = [legacy, legacy];
+        } else {
+          marks = [null, null];
+        }
+        if (!Array.isArray(record.marks) || record.marks.length !== 2 ||
+            record.marks[0] !== marks[0] || record.marks[1] !== marks[1] ||
+            'mark' in record) {
+          record.marks = marks;
+          delete record.mark;
+          changed = true;
+        }
+        if (!('grade' in record)) {
+          record.grade = null;
+          changed = true;
+        }
+        if (!('note' in record) || typeof record.note !== 'string') {
+          record.note = typeof record.note === 'string' ? record.note : '';
+          changed = true;
+        }
+      });
+    });
+    return changed;
+  }
+
   function loadState() {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (isValidState(parsed)) return parsed;
+        if (isValidState(parsed)) {
+          if (migrateState(parsed)) saveState(parsed);
+          return parsed;
+        }
       }
     } catch (error) {
       storageAvailable = false;
@@ -428,8 +517,8 @@
 
   /*
    * Итоги одного студента по переданному списку занятий.
-   * Посещаемость = (присутствовал + опоздал) / отмеченные занятия.
-   * Занятия без отметки посещения в знаменатель не попадают.
+   * В каждой паре два часа, поэтому учитываются обе отметки посещения.
+   * Посещаемость = (присутствовал + опоздал) / отмеченные часы.
    */
   function getStudentStats(state, studentId, lessons) {
     let gradeSum = 0;
@@ -444,7 +533,7 @@
 
     lessons.forEach(function (lesson) {
       const record = getRecord(state, lesson.id, studentId);
-      const hasMark = record && record.mark;
+      const marks = getMarks(record);
       const hasGrade = record && (record.grade === 2 || record.grade === 3 || record.grade === 4 || record.grade === 5);
 
       if (hasGrade) {
@@ -452,15 +541,17 @@
         gradeCount++;
       }
 
-      if (hasMark) {
+      marks.forEach(function (mark) {
+        if (!mark) {
+          unmarked++;
+          return;
+        }
         marked++;
-        if (record.mark === 'present') { present++; attended++; }
-        else if (record.mark === 'late') { late++; attended++; }
-        else if (record.mark === 'absent') { unexcused++; }
-        else if (record.mark === 'excused') { excused++; }
-      } else {
-        unmarked++;
-      }
+        if (mark === 'present') { present++; attended++; }
+        else if (mark === 'late') { late++; attended++; }
+        else if (mark === 'absent') { unexcused++; }
+        else if (mark === 'excused') { excused++; }
+      });
     });
 
     return {
@@ -475,7 +566,7 @@
       unexcused: unexcused,
       excused: excused,
       unmarked: unmarked,
-      total: lessons.length
+      total: lessons.length * 2
     };
   }
 
@@ -494,12 +585,13 @@
         gradeSum += record.grade;
         gradeCount++;
       }
-      if (record.mark) {
+      getMarks(record).forEach(function (mark) {
+        if (!mark) return;
         marked++;
-        if (record.mark === 'present' || record.mark === 'late') attended++;
-        else if (record.mark === 'absent') unexcused++;
-        else if (record.mark === 'excused') excused++;
-      }
+        if (mark === 'present' || mark === 'late') attended++;
+        else if (mark === 'absent') unexcused++;
+        else if (mark === 'excused') excused++;
+      });
     });
 
     return {
@@ -510,7 +602,7 @@
       attendancePct: marked ? Math.round((attended / marked) * 100) : null,
       unexcused: unexcused,
       excused: excused,
-      total: students.length
+      total: students.length * 2
     };
   }
 
@@ -719,6 +811,8 @@
     resetData: resetData,
     isStorageAvailable: isStorageAvailable,
     getRecord: getRecord,
+    getMarks: getMarks,
+    normalizeMarks: normalizeMarks,
     getStudentStats: getStudentStats,
     getLessonStats: getLessonStats,
     getJournalStats: getJournalStats,

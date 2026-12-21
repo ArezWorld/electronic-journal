@@ -53,7 +53,7 @@
   };
 
   let markDraftGrade = null;
-  let markDraftMark = null;
+  let markDraftMarks = [null, null];
   let markContext = null;
 
   let lessonModalMode = 'add';
@@ -384,27 +384,40 @@
   /* Страница «Журнал»                                                   */
   /* ================================================================== */
 
-  function markCellInner(grade, mark) {
-    if (!grade && !mark) return '<span class="cell-empty">—</span>';
-    let html = '<span class="cell-main">';
-    if (grade) html += '<span class="grade grade--' + grade + '">' + grade + '</span>';
-    if (mark) html += (grade ? ' ' : '') + '<span class="mark-chip mark-chip--' + mark + '">' + MARK_META[mark].code + '</span>';
-    html += '</span>';
-    return html;
+  function markCellInner(grade, marks) {
+    const items = [];
+    if (grade) items.push('<span class="grade grade--' + grade + '">' + grade + '</span>');
+    marks.forEach(function (mark) {
+      if (mark && MARK_META[mark]) {
+        items.push('<span class="mark-chip mark-chip--' + mark + '">' + MARK_META[mark].code + '</span>');
+      }
+    });
+    if (!items.length) return '<span class="cell-empty">—</span>';
+    /* Пробелы между спанами нужны, чтобы текст ячейки читался как «5 + +». */
+    return '<span class="cell-main">' + items.join(' ') + '</span>';
   }
 
   function markCellHtml(lesson, student, record) {
     const grade = record && [2, 3, 4, 5].indexOf(record.grade) !== -1 ? record.grade : null;
-    const mark = record && record.mark && MARK_META[record.mark] ? record.mark : null;
+    const marks = J.getMarks(record);
+    const hasMarks = marks.some(Boolean);
     const type = typeMeta(lesson.type);
-    const visible = [grade ? String(grade) : '', mark ? MARK_META[mark].code : ''].filter(Boolean).join(' ');
+    const visibleParts = [];
+    if (grade) visibleParts.push(String(grade));
+    marks.forEach(function (mark) {
+      if (mark && MARK_META[mark]) visibleParts.push(MARK_META[mark].code);
+    });
+    const visible = visibleParts.join(' ');
     let aria = student.name + ', ' + formatLessonLong(lesson.date) + ', ' + type.label.toLowerCase() + ': ' + (visible || 'нет отметки');
-    if (mark) aria += ' (' + MARK_META[mark].aria + ')';
+    const markDescriptions = marks.map(function (mark, index) {
+      return mark && MARK_META[mark] ? (index === 0 ? '1-й час: ' : '2-й час: ') + MARK_META[mark].aria : null;
+    }).filter(Boolean);
+    if (markDescriptions.length) aria += ' (' + markDescriptions.join('; ') + ')';
     if (record && record.note) aria += ', комментарий: ' + record.note;
-    const solo = !grade && mark ? ' mark-cell--solo' : '';
+    const solo = !grade && hasMarks ? ' mark-cell--solo' : '';
     return (
       '<button type="button" class="mark-cell' + solo + '" data-mark-student="' + esc(student.id) + '" data-mark-lesson="' + esc(lesson.id) + '" aria-label="' + esc(aria) + '" title="' + esc(aria) + '">' +
-        markCellInner(grade, mark) +
+        markCellInner(grade, marks) +
       '</button>'
     );
   }
@@ -491,7 +504,7 @@
     html +=
       '<div class="sheet__foot">' +
         journalLegendHtml() +
-        '<span class="sheet__hint">Посещаемость = присутствия и опоздания / отмеченные занятия</span>' +
+        '<span class="sheet__hint">Две отметки в ячейке — посещение 1-го и 2-го часа пары</span>' +
       '</div>';
 
     return html;
@@ -1308,10 +1321,14 @@
       button.classList.toggle('is-selected', active);
       button.setAttribute('aria-pressed', String(active));
     });
-    els.attOptions.querySelectorAll('[data-mark]').forEach(function (button) {
-      const active = markDraftMark !== null && button.getAttribute('data-mark') === markDraftMark;
-      button.classList.toggle('is-selected', active);
-      button.setAttribute('aria-pressed', String(active));
+    els.attOptions.querySelectorAll('.att-hour').forEach(function (hourBlock) {
+      const hour = Number(hourBlock.getAttribute('data-hour'));
+      const selectedMark = markDraftMarks[hour];
+      hourBlock.querySelectorAll('[data-mark]').forEach(function (button) {
+        const active = selectedMark !== null && button.getAttribute('data-mark') === selectedMark;
+        button.classList.toggle('is-selected', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
     });
   }
 
@@ -1324,15 +1341,15 @@
     const student = found.student;
     const discipline = J.getDiscipline(lesson.disciplineId);
     const type = typeMeta(lesson.type);
-    const record = J.getRecord(state, lessonId, studentId) || { grade: null, mark: null, note: '' };
+    const record = J.getRecord(state, lessonId, studentId);
 
-    markDraftGrade = [2, 3, 4, 5].indexOf(record.grade) !== -1 ? record.grade : null;
-    markDraftMark = record.mark && MARK_META[record.mark] ? record.mark : null;
+    markDraftGrade = record && [2, 3, 4, 5].indexOf(record.grade) !== -1 ? record.grade : null;
+    markDraftMarks = J.getMarks(record);
     markContext = { studentId: studentId, lessonId: lessonId, groupId: group.id };
 
     els.markStudentId.value = studentId;
     els.markLessonId.value = lessonId;
-    els.markNote.value = record.note || '';
+    els.markNote.value = record && record.note ? record.note : '';
     els.markModalTitle.textContent = student.name;
 
     let sub = discipline.name + ' · ' + formatLessonLong(lesson.date) + ', ' + J.getPairRoman(lesson.pair) + ' пара, ' + type.label.toLowerCase();
@@ -1351,16 +1368,17 @@
 
     const note = els.markNote.value.trim();
     const lessonRecords = Object.assign({}, state.records[lessonId] || {});
+    const marks = [markDraftMarks[0] || null, markDraftMarks[1] || null];
+    const isEmpty = markDraftGrade === null && marks[0] === null && marks[1] === null && note === '';
 
-    if (markDraftGrade === null && markDraftMark === null && note === '') {
+    if (isEmpty) {
       delete lessonRecords[studentId];
     } else {
-      lessonRecords[studentId] = { grade: markDraftGrade, mark: markDraftMark, note: note };
+      lessonRecords[studentId] = { grade: markDraftGrade, marks: marks, note: note };
     }
     state.records[lessonId] = lessonRecords;
     persist();
 
-    const isEmpty = markDraftGrade === null && markDraftMark === null && note === '';
     closeModal('markModal', { restoreFocus: false });
     render();
     showToast(isEmpty ? 'Отметка очищена' : 'Отметка сохранена');
@@ -1547,7 +1565,7 @@
       const lessonRecords = {};
       if (els.lessonMarkAll.checked) {
         group.students.forEach(function (student) {
-          lessonRecords[student.id] = { grade: null, mark: 'present', note: '' };
+          lessonRecords[student.id] = { grade: null, marks: ['present', 'present'], note: '' };
         });
       }
       state.records[id] = lessonRecords;
@@ -1632,14 +1650,17 @@
     els.attOptions.addEventListener('click', function (event) {
       const button = event.target.closest('[data-mark]');
       if (!button) return;
+      const hourBlock = button.closest('.att-hour');
+      const hour = hourBlock ? Number(hourBlock.getAttribute('data-hour')) : 0;
+      if (hour !== 0 && hour !== 1) return;
       const value = button.getAttribute('data-mark');
-      markDraftMark = markDraftMark === value ? null : value;
+      markDraftMarks[hour] = markDraftMarks[hour] === value ? null : value;
       syncMarkModalUi();
     });
 
     els.markClearBtn.addEventListener('click', function () {
       markDraftGrade = null;
-      markDraftMark = null;
+      markDraftMarks = [null, null];
       els.markNote.value = '';
       syncMarkModalUi();
     });
@@ -1707,7 +1728,10 @@
         const record = J.getRecord(state, lesson.id, student.id);
         const parts = [];
         if (record && [2, 3, 4, 5].indexOf(record.grade) !== -1) parts.push(String(record.grade));
-        if (record && record.mark && MARK_META[record.mark]) parts.push(MARK_META[record.mark].code);
+        const marksString = J.getMarks(record).map(function (mark) {
+          return mark && MARK_META[mark] ? MARK_META[mark].code : '';
+        }).join('');
+        if (marksString) parts.push(marksString);
         row.push(parts.join(' / '));
       });
       row.push(stats.avgGrade === null ? '' : J.formatNumber(stats.avgGrade, 1));

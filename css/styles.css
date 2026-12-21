@@ -1159,7 +1159,7 @@ select.input {
   border-radius: 0;
   background: none !important;
   font-family: var(--font-serif);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1;
 }
@@ -1170,7 +1170,7 @@ select.input {
 .mark-cell--solo .mark-chip {
   min-width: 0;
   height: auto;
-  font-size: 16px;
+  font-size: 17px;
 }
 
 .avg-value {
@@ -2478,10 +2478,33 @@ select.input {
   color: var(--ink-2);
 }
 
+.att-hours {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.att-hour {
+  padding: 9px 10px 10px;
+  border: 1px solid var(--rule);
+  background: #ffffff;
+}
+.att-hour__title {
+  margin-bottom: 7px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--rule-light);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+}
 .att-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+.att-hour .att-options {
+  grid-template-columns: minmax(0, 1fr);
 }
 .att-opt {
   display: flex;
@@ -3171,6 +3194,9 @@ select.input {
   .form-row {
     grid-template-columns: 1fr;
     gap: 10px;
+  }
+  .att-hours {
+    grid-template-columns: 1fr;
   }
   .modal__actions .spacer {
     display: none;

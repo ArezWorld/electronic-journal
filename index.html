@@ -195,24 +195,51 @@
         </fieldset>
 
         <fieldset class="choice-group">
-          <legend>Посещение</legend>
-          <div class="att-options" id="attOptions">
-            <button type="button" class="att-opt" data-mark="present" aria-pressed="false">
-              <span class="att-opt__code">+</span>
-              <span class="att-opt__text"><strong>Присутствовал(а)</strong><small>На занятии</small></span>
-            </button>
-            <button type="button" class="att-opt" data-mark="absent" aria-pressed="false">
-              <span class="att-opt__code">Н</span>
-              <span class="att-opt__text"><strong>Неуважительная</strong><small>Пропуск без причины</small></span>
-            </button>
-            <button type="button" class="att-opt" data-mark="excused" aria-pressed="false">
-              <span class="att-opt__code">У</span>
-              <span class="att-opt__text"><strong>Уважительная</strong><small>Справка, болезнь</small></span>
-            </button>
-            <button type="button" class="att-opt" data-mark="late" aria-pressed="false">
-              <span class="att-opt__code">О</span>
-              <span class="att-opt__text"><strong>Опоздание</strong><small>Пришёл(ла) позже</small></span>
-            </button>
+          <legend>Посещение по часам пары</legend>
+          <p class="field-hint" style="margin:-2px 0 8px">Пара состоит из двух часов — отметьте посещение за каждый час.</p>
+          <div class="att-hours" id="attOptions">
+            <div class="att-hour" data-hour="0">
+              <div class="att-hour__title">1-й час</div>
+              <div class="att-options">
+                <button type="button" class="att-opt" data-mark="present" aria-pressed="false">
+                  <span class="att-opt__code">+</span>
+                  <span class="att-opt__text"><strong>Присутствовал(а)</strong><small>На занятии</small></span>
+                </button>
+                <button type="button" class="att-opt" data-mark="absent" aria-pressed="false">
+                  <span class="att-opt__code">Н</span>
+                  <span class="att-opt__text"><strong>Неуважительная</strong><small>Пропуск без причины</small></span>
+                </button>
+                <button type="button" class="att-opt" data-mark="excused" aria-pressed="false">
+                  <span class="att-opt__code">У</span>
+                  <span class="att-opt__text"><strong>Уважительная</strong><small>Справка, болезнь</small></span>
+                </button>
+                <button type="button" class="att-opt" data-mark="late" aria-pressed="false">
+                  <span class="att-opt__code">О</span>
+                  <span class="att-opt__text"><strong>Опоздание</strong><small>Пришёл(ла) позже</small></span>
+                </button>
+              </div>
+            </div>
+            <div class="att-hour" data-hour="1">
+              <div class="att-hour__title">2-й час</div>
+              <div class="att-options">
+                <button type="button" class="att-opt" data-mark="present" aria-pressed="false">
+                  <span class="att-opt__code">+</span>
+                  <span class="att-opt__text"><strong>Присутствовал(а)</strong><small>На занятии</small></span>
+                </button>
+                <button type="button" class="att-opt" data-mark="absent" aria-pressed="false">
+                  <span class="att-opt__code">Н</span>
+                  <span class="att-opt__text"><strong>Неуважительная</strong><small>Пропуск без причины</small></span>
+                </button>
+                <button type="button" class="att-opt" data-mark="excused" aria-pressed="false">
+                  <span class="att-opt__code">У</span>
+                  <span class="att-opt__text"><strong>Уважительная</strong><small>Справка, болезнь</small></span>
+                </button>
+                <button type="button" class="att-opt" data-mark="late" aria-pressed="false">
+                  <span class="att-opt__code">О</span>
+                  <span class="att-opt__text"><strong>Опоздание</strong><small>Пришёл(ла) позже</small></span>
+                </button>
+              </div>
+            </div>
           </div>
         </fieldset>
 
@@ -286,7 +313,7 @@
           <input type="checkbox" id="lessonMarkAll" checked>
           <span>
             <strong>Отметить всех присутствующими</strong>
-            <small>Для нового занятия все студенты получат отметку «присутствовал». Потом можно изменить отдельных студентов.</small>
+            <small>Для нового занятия все студенты получат отметки «присутствовал» за оба часа пары. Потом можно изменить отдельных студентов.</small>
           </span>
         </label>
 
