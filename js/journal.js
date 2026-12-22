@@ -1,11 +1,11 @@
 /*
- * journal.js — «мозг» электронного журнала.
+ * journal.js — чистая доменная логика и расчёты электронного журнала.
  *
- * Здесь нет работы с HTML и DOM. Только:
- *   • создание демонстрационных занятий и отметок;
- *   • сохранение и загрузка из localStorage;
+ * Здесь нет работы с DOM и нет прямого хранения в localStorage:
+ *   • гидратация справочников из ответа API (/api/bootstrap);
+ *   • быстрые индексы по id;
  *   • расчёт среднего балла, посещаемости и зоны риска;
- *   • небольшие помощники для дат и чисел.
+ *   • помощники для дат, пар и склонений.
  *
  * Наружу отдаётся объект window.JOURNAL.
  */
@@ -13,11 +13,12 @@
   'use strict';
 
   const DATA = window.JOURNAL_DATA;
-  const STORAGE_KEY = 'ejournal_v1';
-  const DATA_KEY = 'ejournal_data_v1';
-  const STATE_VERSION = 1;
-  const DATA_KEYS = ['DEPARTMENTS', 'TEACHERS', 'GROUPS', 'DISCIPLINES', 'SCHEDULE', 'BELLS', 'DAY_PAIRS'];
+  const DATA_KEYS = ['DEPARTMENTS', 'TEACHERS', 'GROUPS', 'DISCIPLINES', 'DAYS', 'LESSON_TYPES', 'BELLS', 'DAY_PAIRS', 'SCHEDULE'];
   const MARK_VALUES = ['present', 'absent', 'excused', 'late'];
+
+  function isValidGrade(value) {
+    return value === 2 || value === 3 || value === 4 || value === 5;
+  }
 
   function validMark(value) {
     return MARK_VALUES.indexOf(value) !== -1 ? value : null;
@@ -39,33 +40,17 @@
     return [null, null];
   }
 
-  let dataStorageAvailable = true;
-
-  /* Исходные справочники на случай сброса изменений из админки. */
-  const INITIAL_DATA = {};
-  DATA_KEYS.forEach(function (key) { INITIAL_DATA[key] = JSON.parse(JSON.stringify(DATA[key])); });
-
-  function cloneData(value) {
-    return JSON.parse(JSON.stringify(value));
-  }
-
-  function applyDataSnapshot(snapshot) {
-    if (!snapshot || typeof snapshot !== 'object') return;
+  function hydrateData(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return DATA;
     DATA_KEYS.forEach(function (key) {
-      if (snapshot[key] !== undefined) DATA[key] = cloneData(snapshot[key]);
+      if (snapshot[key] !== undefined) DATA[key] = snapshot[key];
     });
-  }
-
-  /* Изменения из админ-панели хранятся отдельно от журнала. */
-  try {
-    const rawData = window.localStorage.getItem(DATA_KEY);
-    if (rawData) applyDataSnapshot(JSON.parse(rawData));
-  } catch (error) {
-    dataStorageAvailable = false;
+    rebuildLookups();
+    return DATA;
   }
 
   /* ------------------------------------------------------------------ */
-  /* Быстрые справочники по id (пересобираются после правок в админке)   */
+  /* Быстрые справочники по id (пересобираются после ответа сервера)     */
   /* ------------------------------------------------------------------ */
 
   let groupById = {};
@@ -81,40 +66,17 @@
     departmentById = {};
     studentById = {};
 
-    DATA.GROUPS.forEach(function (group) {
+    (DATA.GROUPS || []).forEach(function (group) {
       groupById[group.id] = group;
       (group.students || []).forEach(function (student) {
         studentById[student.id] = { student: student, group: group };
       });
     });
-    DATA.TEACHERS.forEach(function (teacher) { teacherById[teacher.id] = teacher; });
-    DATA.DISCIPLINES.forEach(function (discipline) { disciplineById[discipline.id] = discipline; });
-    DATA.DEPARTMENTS.forEach(function (department) { departmentById[department.id] = department; });
+    (DATA.TEACHERS || []).forEach(function (teacher) { teacherById[teacher.id] = teacher; });
+    (DATA.DISCIPLINES || []).forEach(function (discipline) { disciplineById[discipline.id] = discipline; });
+    (DATA.DEPARTMENTS || []).forEach(function (department) { departmentById[department.id] = department; });
   }
   rebuildLookups();
-
-  function saveData() {
-    try {
-      const snapshot = {};
-      DATA_KEYS.forEach(function (key) { snapshot[key] = DATA[key]; });
-      window.localStorage.setItem(DATA_KEY, JSON.stringify(snapshot));
-      dataStorageAvailable = true;
-    } catch (error) {
-      dataStorageAvailable = false;
-    }
-  }
-
-  function resetData() {
-    applyDataSnapshot(INITIAL_DATA);
-    rebuildLookups();
-    try {
-      window.localStorage.removeItem(DATA_KEY);
-      dataStorageAvailable = true;
-    } catch (error) {
-      dataStorageAvailable = false;
-    }
-    return DATA;
-  }
 
   function getGroup(id) { return groupById[id] || null; }
   function getTeacher(id) { return teacherById[id] || null; }
@@ -225,288 +187,6 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Генерация демонстрационных данных                                   */
-  /*                                                                     */
-  /* Генератор детерминированный: при одинаковой дате получится одинаковый */
-  /* журнал. Занятия стоят на последних шести датах, когда дисциплина     */
-  /* идёт по демонстрационному расписанию.                               */
-  /* ------------------------------------------------------------------ */
-
-  const ABILITY = [0.95, 0.9, 0.86, 0.82, 0.93, 0.7, 0.88, 0.8, 0.95, 0.48, 0.85, 0.91];
-  const ATTEND = [0.985, 0.97, 0.96, 0.95, 0.975, 0.69, 0.96, 0.96, 0.97, 0.59, 0.95, 0.97];
-
-  function hash01(text) {
-    let hash = 2166136261;
-    for (let i = 0; i < text.length; i++) {
-      hash ^= text.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    return ((hash >>> 0) % 100000) / 100000;
-  }
-
-  /* Отметка посещения за один час пары (half = 0 — первый час, 1 — второй). */
-  function seedAttendance(student, studentIndex, lesson, lessonIndex, half) {
-    const step = lessonIndex * 2 + half;
-
-    /* Два студента в каждой группе специально показывают зону риска. */
-    if (studentIndex === 9) {
-      /* Критическая зона: посещаемость около 33%. */
-      const pattern = ['absent', 'present', 'absent', 'absent', 'excused', 'present', 'absent', 'absent', 'present', 'excused', 'absent', 'present'];
-      let mark = pattern[step % pattern.length];
-      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|' + half + '|risk-convert') < 0.65) mark = 'excused';
-      return mark;
-    }
-    if (studentIndex === 5) {
-      /* Зона риска: посещаемость около 67%. */
-      const pattern = ['present', 'present', 'absent', 'present', 'excused', 'present', 'late', 'present', 'excused', 'present', 'excused', 'present'];
-      let mark = pattern[step % pattern.length];
-      if (mark === 'absent' && hash01(student.id + '|' + lesson.id + '|' + half + '|risk-convert') < 0.65) mark = 'excused';
-      return mark;
-    }
-
-    /* Остальные студенты в основном посещают занятия; бывают опоздания и уважительные пропуски. */
-    const probability = ATTEND[studentIndex % ATTEND.length];
-    const miss = 1 - probability;
-    const roll = hash01(student.id + '|' + lesson.id + '|' + half + '|attendance');
-    if (roll < miss * 0.55) return 'excused';
-    if (roll < miss) return 'late';
-    return 'present';
-  }
-
-  function seedGrade(student, studentIndex, lesson, marks) {
-    if (lesson.type === 'lecture') return null;
-    const absentCount = marks.filter(function (mark) { return mark === 'absent'; }).length;
-    const attended = marks.some(function (mark) { return mark === 'present' || mark === 'late'; });
-    const allExcused = marks.every(function (mark) { return mark === 'excused'; });
-    if (allExcused) return null;
-
-    const roll = hash01(student.id + '|' + lesson.id + '|grade');
-    const hasGradeRoll = hash01(student.id + '|' + lesson.id + '|has-grade');
-    const hasGradeChance = lesson.type === 'lab' ? 0.9 : 0.82;
-
-    if (!attended) {
-      /* Если студент отсутствовал оба часа, на практике иногда стоит «2». */
-      if (roll >= 0.2) return null;
-    } else if (hasGradeRoll >= hasGradeChance) {
-      return null;
-    }
-
-    const ability = ABILITY[studentIndex % ABILITY.length];
-    let penalty = 0;
-    if (absentCount === 2) penalty = -0.16;
-    else if (absentCount === 1) penalty = -0.08;
-    else if (marks.indexOf('late') !== -1) penalty = -0.04;
-
-    const adjusted = ability + (roll - 0.5) * 0.28 + penalty;
-
-    if (adjusted >= 0.84) return 5;
-    if (adjusted >= 0.7) return 4;
-    if (adjusted >= 0.54) return 3;
-    return 2;
-  }
-
-  function seedNote(student, lesson, marks) {
-    const roll = hash01(student.id + '|' + lesson.id + '|note');
-    if (marks.indexOf('excused') !== -1 && roll < 0.55) return 'По справке';
-    if (marks.indexOf('late') !== -1 && roll < 0.3) return 'Опоздание на 10 минут';
-    return '';
-  }
-
-  function createSeedState(now) {
-    const today = startOfDay(now || new Date());
-    const lessons = [];
-    const records = {};
-
-    DATA.GROUPS.forEach(function (group) {
-      const slots = DATA.SCHEDULE[group.id] || [];
-      const slotsByDiscipline = {};
-
-      slots.forEach(function (slot) {
-        if (!slotsByDiscipline[slot.disciplineId]) slotsByDiscipline[slot.disciplineId] = [];
-        slotsByDiscipline[slot.disciplineId].push(slot);
-      });
-
-      Object.keys(slotsByDiscipline).forEach(function (disciplineId) {
-        const discipline = getDiscipline(disciplineId);
-        if (!discipline) return;
-
-        const disciplineSlots = slotsByDiscipline[disciplineId];
-
-        /* Собираем все прошедшие даты, когда эта дисциплина стоит в сетке. */
-        const events = [];
-        for (let back = 0; back < 84; back++) {
-          const date = addDays(today, -back);
-          const dn = dayNumber(date);
-          if (dn > 6) continue;
-          disciplineSlots.forEach(function (slot, slotIndex) {
-            if (slot.day === dn) {
-              events.push({ date: toISO(date), slot: slot, slotIndex: slotIndex });
-            }
-          });
-        }
-        events.sort(function (a, b) {
-          return a.date.localeCompare(b.date) || a.slot.pair - b.slot.pair;
-        });
-
-        /* Берём по 3 последних даты для каждого слота — всего 6 занятий. */
-        const perSlot = Math.max(1, Math.floor(6 / disciplineSlots.length));
-        const used = disciplineSlots.map(function () { return 0; });
-        const picked = [];
-        for (let i = events.length - 1; i >= 0 && picked.length < 6; i--) {
-          const event = events[i];
-          if (used[event.slotIndex] < perSlot) {
-            used[event.slotIndex]++;
-            picked.push(event);
-          }
-        }
-        picked.sort(function (a, b) {
-          return a.date.localeCompare(b.date) || a.slot.pair - b.slot.pair;
-        });
-
-        picked.forEach(function (event, lessonIndex) {
-          const lesson = {
-            id: group.id + '-' + disciplineId + '-' + event.date + '-' + event.slot.pair,
-            groupId: group.id,
-            disciplineId: disciplineId,
-            date: event.date,
-            pair: event.slot.pair,
-            type: event.slot.type,
-            room: event.slot.room,
-            topic: (discipline.topics && discipline.topics.length)
-              ? discipline.topics[lessonIndex % discipline.topics.length]
-              : 'Тема не указана'
-          };
-          lessons.push(lesson);
-
-          const lessonRecords = {};
-          group.students.forEach(function (student, studentIndex) {
-            const marks = [
-              seedAttendance(student, studentIndex, lesson, lessonIndex, 0),
-              seedAttendance(student, studentIndex, lesson, lessonIndex, 1)
-            ];
-            const grade = seedGrade(student, studentIndex, lesson, marks);
-            const note = seedNote(student, lesson, marks);
-            lessonRecords[student.id] = { grade: grade, marks: marks, note: note };
-          });
-          records[lesson.id] = lessonRecords;
-        });
-      });
-    });
-
-    lessons.sort(compareLessons);
-    return { version: STATE_VERSION, lessons: lessons, records: records };
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* localStorage                                                        */
-  /* ------------------------------------------------------------------ */
-
-  let storageAvailable = true;
-
-  function isValidState(state) {
-    return Boolean(
-      state &&
-      state.version === STATE_VERSION &&
-      Array.isArray(state.lessons) &&
-      state.records &&
-      typeof state.records === 'object'
-    );
-  }
-
-  /* Старые записи с одной отметкой `mark` превращаем в две отметки `marks`. */
-  function migrateState(state) {
-    let changed = false;
-    if (!state.records || typeof state.records !== 'object') {
-      state.records = {};
-      return true;
-    }
-    Object.keys(state.records).forEach(function (lessonId) {
-      const lessonRecords = state.records[lessonId];
-      if (!lessonRecords || typeof lessonRecords !== 'object') {
-        state.records[lessonId] = {};
-        changed = true;
-        return;
-      }
-      Object.keys(lessonRecords).forEach(function (studentId) {
-        const record = lessonRecords[studentId];
-        if (!record || typeof record !== 'object') {
-          delete lessonRecords[studentId];
-          changed = true;
-          return;
-        }
-        let marks;
-        if (Array.isArray(record.marks)) {
-          marks = normalizeMarks(record.marks);
-        } else if (record.mark) {
-          const legacy = validMark(record.mark);
-          marks = [legacy, legacy];
-        } else {
-          marks = [null, null];
-        }
-        if (!Array.isArray(record.marks) || record.marks.length !== 2 ||
-            record.marks[0] !== marks[0] || record.marks[1] !== marks[1] ||
-            'mark' in record) {
-          record.marks = marks;
-          delete record.mark;
-          changed = true;
-        }
-        if (!('grade' in record)) {
-          record.grade = null;
-          changed = true;
-        }
-        if (!('note' in record) || typeof record.note !== 'string') {
-          record.note = typeof record.note === 'string' ? record.note : '';
-          changed = true;
-        }
-      });
-    });
-    return changed;
-  }
-
-  function loadState() {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (isValidState(parsed)) {
-          if (migrateState(parsed)) saveState(parsed);
-          return parsed;
-        }
-      }
-    } catch (error) {
-      storageAvailable = false;
-    }
-
-    const seeded = createSeedState();
-    saveState(seeded);
-    return seeded;
-  }
-
-  function saveState(state) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      storageAvailable = true;
-    } catch (error) {
-      storageAvailable = false;
-    }
-  }
-
-  function resetState() {
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch (error) {
-      storageAvailable = false;
-    }
-    const seeded = createSeedState();
-    saveState(seeded);
-    return seeded;
-  }
-
-  function isStorageAvailable() {
-    return storageAvailable && dataStorageAvailable;
-  }
-
-  /* ------------------------------------------------------------------ */
   /* Расчёты журнала                                                     */
   /* ------------------------------------------------------------------ */
 
@@ -581,7 +261,7 @@
     students.forEach(function (student) {
       const record = getRecord(state, lesson.id, student.id);
       if (!record) return;
-      if (typeof record.grade === 'number') {
+      if (isValidGrade(record.grade)) {
         gradeSum += record.grade;
         gradeCount++;
       }
@@ -793,7 +473,8 @@
   }
 
   window.JOURNAL = {
-    STORAGE_KEY: STORAGE_KEY,
+    hydrateData: hydrateData,
+    isValidGrade: isValidGrade,
     getGroup: getGroup,
     getTeacher: getTeacher,
     getDiscipline: getDiscipline,
@@ -802,14 +483,7 @@
     getDisciplinesForGroup: getDisciplinesForGroup,
     getLessonsFor: getLessonsFor,
     compareLessons: compareLessons,
-    createSeedState: createSeedState,
-    loadState: loadState,
-    saveState: saveState,
-    resetState: resetState,
     rebuildLookups: rebuildLookups,
-    saveData: saveData,
-    resetData: resetData,
-    isStorageAvailable: isStorageAvailable,
     getRecord: getRecord,
     getMarks: getMarks,
     normalizeMarks: normalizeMarks,

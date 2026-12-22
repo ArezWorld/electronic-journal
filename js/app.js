@@ -7,12 +7,13 @@
  *   • модальные окна оценки и занятия;
  *   • графики Chart.js и экспорт CSV.
  *
- * Данные лежат в data.js, расчёты и localStorage — в journal.js.
+ * Данные загружаются через api.js (Node.js + Express + SQLite), расчёты — в journal.js.
  */
 (function () {
   'use strict';
 
   const DATA = window.JOURNAL_DATA;
+  const API = window.JOURNAL_API;
   const J = window.JOURNAL;
 
   const MARK_META = {
@@ -25,30 +26,20 @@
   const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
   const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
   const PAGES = ['journal', 'schedule', 'analytics', 'directory', 'admin'];
-  const ADMIN_LOGIN = 'admin';
-  const ADMIN_PASSWORD = 'admin2026';
-  const ADMIN_SESSION_KEY = 'ejournal_admin_session';
-  const ADMIN_SECTIONS = ['schedule', 'teachers', 'groups', 'disciplines', 'bells'];
+  const ADMIN_SECTIONS = ['schedule', 'departments', 'teachers', 'groups', 'disciplines', 'bells'];
 
-  function readAdminSession() {
-    try { return window.sessionStorage.getItem(ADMIN_SESSION_KEY) === '1'; } catch (error) { return false; }
-  }
-
-  function saveAdminSession(value) {
-    try {
-      if (value) window.sessionStorage.setItem(ADMIN_SESSION_KEY, '1');
-      else window.sessionStorage.removeItem(ADMIN_SESSION_KEY);
-    } catch (error) { /* сессия останется только в памяти до перезагрузки */ }
-  }
-
-  let state = J.loadState();
+  let state = { version: 1, lessons: [], records: {} };
+  let serverOnline = false;
+  let bootstrapped = false;
+  let bootError = '';
 
   const ui = {
     route: { page: 'journal', groupId: '', disciplineId: '', tab: 'teachers', adminTab: 'schedule' },
     teacherDept: 'all',
     teacherSearch: '',
     analyticsOnlyRisk: false,
-    adminLoggedIn: readAdminSession(),
+    adminLoggedIn: false,
+    adminUser: null,
     adminScheduleGroup: null
   };
 
@@ -73,6 +64,7 @@
     headerStorage: document.getElementById('headerStorage'),
     storageDot: document.querySelector('#storageStatus .status-dot'),
     toastRoot: document.getElementById('toastRoot'),
+    restoreBackupInput: document.getElementById('restoreBackupInput'),
 
     markModal: document.getElementById('markModal'),
     markForm: document.getElementById('markForm'),
@@ -261,14 +253,43 @@
 
   function updateStorageIndicator() {
     if (!els.headerStorage) return;
-    const ok = J.isStorageAvailable();
-    els.headerStorage.textContent = ok ? 'Данные сохраняются в браузере' : 'Хранилище недоступно — изменения не сохранятся';
-    if (els.storageDot) els.storageDot.classList.toggle('status-dot--warn', !ok);
+    els.headerStorage.textContent = serverOnline
+      ? 'Сервер подключён · SQLite'
+      : 'Нет связи с сервером';
+    if (els.storageDot) els.storageDot.classList.toggle('status-dot--warn', !serverOnline);
   }
 
-  function persist() {
-    J.saveState(state);
+  function applyBootstrap(snapshot) {
+    if (snapshot && snapshot.data) J.hydrateData(snapshot.data);
+    if (snapshot && snapshot.state) state = snapshot.state;
+    ui.adminUser = snapshot && snapshot.user ? snapshot.user : null;
+    ui.adminLoggedIn = Boolean(ui.adminUser);
+    serverOnline = true;
+    bootstrapped = true;
+    bootError = '';
     updateStorageIndicator();
+  }
+
+  async function refreshFromServer() {
+    const snapshot = await API.bootstrap();
+    applyBootstrap(snapshot);
+    return snapshot;
+  }
+
+  function handleApiError(error, fallbackMessage) {
+    if (error && error.status === 0) {
+      serverOnline = false;
+      updateStorageIndicator();
+    }
+    if (error && error.status === 401) {
+      ui.adminLoggedIn = false;
+      ui.adminUser = null;
+      closeModal('adminModal', { restoreFocus: false });
+      render();
+      showToast('Сессия администратора истекла — войдите заново', 'warn');
+      return;
+    }
+    showToast((error && error.message) || fallbackMessage || 'Ошибка запроса к серверу', 'warn');
   }
 
   function showToast(message, kind) {
@@ -1360,31 +1381,38 @@
     openModal('markModal', trigger);
   }
 
-  function handleMarkSubmit(event) {
+  async function handleMarkSubmit(event) {
     event.preventDefault();
     const studentId = els.markStudentId.value;
     const lessonId = els.markLessonId.value;
     if (!studentId || !lessonId) return;
 
     const note = els.markNote.value.trim();
-    const lessonRecords = Object.assign({}, state.records[lessonId] || {});
     const marks = [markDraftMarks[0] || null, markDraftMarks[1] || null];
     const isEmpty = markDraftGrade === null && marks[0] === null && marks[1] === null && note === '';
 
-    if (isEmpty) {
-      delete lessonRecords[studentId];
-    } else {
-      lessonRecords[studentId] = { grade: markDraftGrade, marks: marks, note: note };
+    try {
+      const result = await API.upsertRecord(lessonId, studentId, {
+        grade: markDraftGrade,
+        marks: marks,
+        note: note
+      });
+      serverOnline = true;
+      updateStorageIndicator();
+      const lessonRecords = Object.assign({}, state.records[lessonId] || {});
+      if (result.record === null) delete lessonRecords[studentId];
+      else lessonRecords[studentId] = result.record;
+      state.records[lessonId] = lessonRecords;
+
+      closeModal('markModal', { restoreFocus: false });
+      render();
+      showToast(isEmpty ? 'Отметка очищена' : 'Отметка сохранена');
+
+      const nextCell = els.page.querySelector('[data-mark-student="' + studentId + '"][data-mark-lesson="' + lessonId + '"]');
+      if (nextCell) nextCell.focus({ preventScroll: true });
+    } catch (error) {
+      handleApiError(error, 'Не удалось сохранить отметку.');
     }
-    state.records[lessonId] = lessonRecords;
-    persist();
-
-    closeModal('markModal', { restoreFocus: false });
-    render();
-    showToast(isEmpty ? 'Отметка очищена' : 'Отметка сохранена');
-
-    const nextCell = els.page.querySelector('[data-mark-student="' + studentId + '"][data-mark-lesson="' + lessonId + '"]');
-    if (nextCell) nextCell.focus({ preventScroll: true });
   }
 
   function getFirstFreePair(groupId, dateValue, excludeLessonId) {
@@ -1491,7 +1519,7 @@
     openModal('lessonModal', trigger);
   }
 
-  function handleLessonSubmit(event) {
+  async function handleLessonSubmit(event) {
     event.preventDefault();
     if (!lessonContext) return;
 
@@ -1500,7 +1528,6 @@
     const type = els.lessonType.value;
     const room = els.lessonRoom.value.trim();
     const topic = els.lessonTopic.value.trim();
-    const group = J.getGroup(lessonContext.groupId);
 
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       showLessonError('Укажите дату занятия.');
@@ -1508,15 +1535,8 @@
       return;
     }
     const dayId = J.dayNumber(J.parseISO(date));
-    if (!pair || pair < 1 || pair > DATA.BELLS.length) {
-      showLessonError(J.getDayPairs(dayId).length
-        ? 'Выберите номер пары.'
-        : 'В выбранный день занятий нет по расписанию. Выберите другой день.');
-      els.lessonPair.focus();
-      return;
-    }
-    if (!J.getBell(pair, dayId)) {
-      showLessonError('В выбранный день нет ' + J.getPairRoman(pair) + ' пары. Выберите другую пару или дату.');
+    if (!pair || !J.getBell(pair, dayId)) {
+      showLessonError('В выбранный день нет такой пары. Выберите другую пару или дату.');
       els.lessonPair.focus();
       return;
     }
@@ -1526,57 +1546,49 @@
       return;
     }
 
-    const conflict = state.lessons.find(function (item) {
-      return item.groupId === lessonContext.groupId && item.date === date && item.pair === pair && item.id !== lessonContext.lessonId;
-    });
-    if (conflict) {
-      showLessonError('У группы ' + group.code + ' в эту дату уже есть занятие ' + J.getPairRoman(pair) + ' парой. Выберите другую пару или дату.');
-      els.lessonPair.focus();
-      return;
-    }
-
-    const cleanTopic = topic || 'Тема не указана';
-
-    if (lessonModalMode === 'edit') {
-      const index = state.lessons.findIndex(function (item) { return item.id === lessonContext.lessonId; });
-      if (index !== -1) {
-        state.lessons[index] = Object.assign({}, state.lessons[index], { date: date, pair: pair, type: type, room: room, topic: cleanTopic });
-      }
-      state.lessons.sort(J.compareLessons);
-      persist();
-      closeModal('lessonModal', { restoreFocus: false });
-      render();
-      showToast('Занятие обновлено');
-    } else {
-      const id = 'l-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-      const newLesson = {
-        id: id,
-        groupId: lessonContext.groupId,
-        disciplineId: lessonContext.disciplineId,
-        date: date,
-        pair: pair,
-        type: type,
-        room: room,
-        topic: cleanTopic
-      };
-      state.lessons.push(newLesson);
-      state.lessons.sort(J.compareLessons);
-
-      const lessonRecords = {};
-      if (els.lessonMarkAll.checked) {
-        group.students.forEach(function (student) {
-          lessonRecords[student.id] = { grade: null, marks: ['present', 'present'], note: '' };
+    try {
+      if (lessonModalMode === 'edit') {
+        const result = await API.updateLesson(lessonContext.lessonId, {
+          date: date, pair: pair, type: type, room: room, topic: topic
         });
+        const idx = state.lessons.findIndex(function (item) { return item.id === lessonContext.lessonId; });
+        if (idx !== -1) state.lessons[idx] = result.lesson;
+        state.lessons.sort(J.compareLessons);
+        serverOnline = true;
+        updateStorageIndicator();
+        closeModal('lessonModal', { restoreFocus: false });
+        render();
+        showToast('Занятие обновлено');
+      } else {
+        const result = await API.createLesson({
+          groupId: lessonContext.groupId,
+          disciplineId: lessonContext.disciplineId,
+          date: date,
+          pair: pair,
+          type: type,
+          room: room,
+          topic: topic,
+          markAllPresent: els.lessonMarkAll.checked
+        });
+        state.lessons.push(result.lesson);
+        state.lessons.sort(J.compareLessons);
+        state.records[result.lesson.id] = result.records || {};
+        serverOnline = true;
+        updateStorageIndicator();
+        closeModal('lessonModal', { restoreFocus: false });
+        render();
+        showToast('Занятие добавлено');
       }
-      state.records[id] = lessonRecords;
-      persist();
-      closeModal('lessonModal', { restoreFocus: false });
-      render();
-      showToast('Занятие добавлено');
+    } catch (error) {
+      if (error && error.status === 0) {
+        serverOnline = false;
+        updateStorageIndicator();
+      }
+      showLessonError((error && error.message) || 'Не удалось сохранить занятие.');
     }
   }
 
-  function handleLessonDelete() {
+  async function handleLessonDelete() {
     if (lessonModalMode !== 'edit' || !lessonContext || !lessonContext.lessonId) return;
 
     if (!lessonDeleteArmed) {
@@ -1587,12 +1599,21 @@
     }
 
     const lessonId = lessonContext.lessonId;
-    state.lessons = state.lessons.filter(function (item) { return item.id !== lessonId; });
-    delete state.records[lessonId];
-    persist();
-    closeModal('lessonModal', { restoreFocus: false });
-    render();
-    showToast('Занятие удалено');
+    try {
+      await API.deleteLesson(lessonId);
+      state.lessons = state.lessons.filter(function (item) { return item.id !== lessonId; });
+      delete state.records[lessonId];
+      serverOnline = true;
+      updateStorageIndicator();
+      closeModal('lessonModal', { restoreFocus: false });
+      render();
+      showToast('Занятие удалено');
+    } catch (error) {
+      lessonDeleteArmed = false;
+      els.lessonDeleteBtn.classList.remove('is-armed');
+      els.lessonDeleteBtn.innerHTML = icon('trash') + 'Удалить занятие';
+      showLessonError((error && error.message) || 'Не удалось удалить занятие.');
+    }
   }
 
   function handleGlobalKeydown(event) {
@@ -1778,40 +1799,15 @@
     els.adminFormError.hidden = false;
   }
 
-  function uniqueAdminId(prefix, exists) {
-    let id;
-    do {
-      id = prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-    } while (exists(id));
-    return id;
-  }
-
-  function removeStateLessons(predicate) {
-    const removed = {};
-    state.lessons = state.lessons.filter(function (lesson) {
-      if (predicate(lesson)) {
-        removed[lesson.id] = true;
-        return false;
-      }
-      return true;
-    });
-    Object.keys(removed).forEach(function (lessonId) { delete state.records[lessonId]; });
-  }
-
-  function removeStudentRecords(studentId) {
-    Object.keys(state.records).forEach(function (lessonId) {
-      if (state.records[lessonId]) delete state.records[lessonId][studentId];
-    });
-  }
-
-  function finishAdminChange(message) {
-    J.rebuildLookups();
-    J.saveData();
-    J.saveState(state);
-    updateStorageIndicator();
-    closeModal('adminModal', { restoreFocus: false });
-    render();
-    showToast(message);
+  async function finishAdminChange(message) {
+    try {
+      await refreshFromServer();
+      closeModal('adminModal', { restoreFocus: false });
+      render();
+      showToast(message);
+    } catch (error) {
+      handleApiError(error, 'Не удалось обновить данные с сервера.');
+    }
   }
 
   /* --- маленькие конструкторы полей формы --- */
@@ -1861,35 +1857,38 @@
 
   function renderAdminLoginHtml() {
     return (
-      pageHeadHtml('Админ-панель', 'Вход в админ-панель', 'Управление расписанием групп, преподавателями, студентами, дисциплинами и звонками.', '') +
+      pageHeadHtml('Админ-панель', 'Вход в админ-панель', 'Управление расписанием групп, кафедрами, преподавателями, студентами, дисциплинами и звонками.', '') +
       '<section class="sheet admin-login" aria-labelledby="adminLoginTitle">' +
-        '<div class="sheet__top"><div class="sheet__title" id="adminLoginTitle"><span class="sheet__name">Авторизация</span><span class="sheet__sub">демонстрационный доступ</span></div></div>' +
+        '<div class="sheet__top"><div class="sheet__title" id="adminLoginTitle"><span class="sheet__name">Авторизация</span><span class="sheet__sub">серверная сессия (HttpOnly cookie)</span></div></div>' +
         '<form class="admin-login__form" id="adminLoginForm" novalidate>' +
           '<div class="field"><label class="field__label" for="adminLogin">Логин</label><input class="input" id="adminLogin" type="text" autocomplete="username" placeholder="admin"></div>' +
           '<div class="field"><label class="field__label" for="adminPassword">Пароль</label><input class="input" id="adminPassword" type="password" autocomplete="current-password"></div>' +
           '<div class="modal__error" id="adminLoginError" role="alert" hidden></div>' +
           '<div class="admin-login__actions"><button type="submit" class="btn btn--primary">Войти</button><a class="btn btn--ghost" href="#journal">Вернуться в журнал</a></div>' +
-          '<p class="admin-hint">Демо-доступ: логин <strong>admin</strong>, пароль <strong>admin2026</strong>. Авторизация работает только в этом браузере и не заменяет серверную защиту.</p>' +
+          '<p class="admin-hint">Учётная запись администратора проверяется на сервере (scrypt + сессия в SQLite). Логин и пароль задаются через переменные окружения <code>ADMIN_LOGIN</code> и <code>ADMIN_PASSWORD</code>.</p>' +
         '</form>' +
       '</section>' +
       pageFooterHtml()
     );
   }
 
-  function handleAdminLogin(event) {
+  async function handleAdminLogin(event) {
     event.preventDefault();
     const loginInput = document.getElementById('adminLogin');
     const passInput = document.getElementById('adminPassword');
     const errorBox = document.getElementById('adminLoginError');
     if (!loginInput || !passInput || !errorBox) return;
 
-    if (loginInput.value.trim() === ADMIN_LOGIN && passInput.value === ADMIN_PASSWORD) {
+    try {
+      const result = await API.login(loginInput.value.trim(), passInput.value);
       ui.adminLoggedIn = true;
-      saveAdminSession(true);
+      ui.adminUser = result.user;
+      serverOnline = true;
+      updateStorageIndicator();
       render();
       showToast('Вход в админ-панель выполнен');
-    } else {
-      errorBox.textContent = 'Неверный логин или пароль.';
+    } catch (error) {
+      errorBox.textContent = (error && error.message) || 'Неверный логин или пароль.';
       errorBox.hidden = false;
       passInput.focus();
       passInput.select();
@@ -1901,6 +1900,7 @@
   function renderAdminTabsHtml(active) {
     const tabs = [
       { id: 'schedule', label: 'Расписание' },
+      { id: 'departments', label: 'Кафедры' },
       { id: 'teachers', label: 'Преподаватели' },
       { id: 'groups', label: 'Группы и студенты' },
       { id: 'disciplines', label: 'Дисциплины' },
@@ -1921,18 +1921,15 @@
       groupId = DATA.GROUPS[0].id;
       ui.adminScheduleGroup = groupId;
     }
-    const group = J.getGroup(groupId);
-    const rawSlots = DATA.SCHEDULE[groupId] || [];
-    const slots = rawSlots.map(function (slot, index) { return { slot: slot, index: index }; }).sort(function (a, b) {
-      return a.slot.day - b.slot.day || a.slot.pair - b.slot.pair;
+    const slots = (DATA.SCHEDULE[groupId] || []).slice().sort(function (a, b) {
+      return a.day - b.day || a.pair - b.pair;
     });
 
     const groupOptions = DATA.GROUPS.map(function (item) {
-      return '<option value="' + item.id + '"' + (item.id === groupId ? ' selected' : '') + '>' + item.code + ' · ' + esc(item.programName) + '</option>';
+      return '<option value="' + esc(item.id) + '"' + (item.id === groupId ? ' selected' : '') + '>' + esc(item.code) + ' · ' + esc(item.programName) + '</option>';
     }).join('');
 
-    const rows = slots.map(function (item, position) {
-      const slot = item.slot;
+    const rows = slots.map(function (slot, position) {
       const discipline = J.getDiscipline(slot.disciplineId);
       const teacher = discipline ? J.getTeacher(discipline.teacherId) : null;
       const bell = J.getBell(slot.pair, slot.day);
@@ -1946,7 +1943,7 @@
           '<td><div class="admin-item-title">' + esc(discipline ? discipline.name : 'Дисциплина удалена') + '</div>' + (teacher ? '<div class="admin-item-sub">' + esc(shortPersonName(teacher.name)) + '</div>' : '') + '</td>' +
           '<td class="nowrap">' + type.short + '</td>' +
           '<td class="nowrap">' + (slot.room ? 'ауд. ' + esc(slot.room) : '—') + '</td>' +
-          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="schedule" data-index="' + item.index + '">Изменить</button></td>' +
+          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="schedule" data-id="' + esc(slot.id) + '" data-group-id="' + esc(groupId) + '">Изменить</button></td>' +
         '</tr>'
       );
     }).join('');
@@ -1959,7 +1956,7 @@
       '<section class="sheet admin-sheet" aria-label="Расписание группы">' +
         '<div class="sheet__top">' +
           '<div class="sheet__title"><span class="sheet__name">Расписание группы</span><span class="sheet__sub">' + slots.length + ' ' + J.plural(slots.length, 'пара', 'пары', 'пар') + ' в неделю</span></div>' +
-          '<button type="button" class="btn btn--primary" data-admin-add="schedule">' + icon('plus') + 'Добавить пару</button>' +
+          '<button type="button" class="btn btn--primary" data-admin-add="schedule" data-group-id="' + esc(groupId) + '">' + icon('plus') + 'Добавить пару</button>' +
         '</div>' +
         '<div class="admin-toolbar">' +
           '<div class="field field--group"><label class="field__label" for="adminScheduleGroup">Группа</label><div class="select-wrap"><select class="input" id="adminScheduleGroup">' + groupOptions + '</select></div></div>' +
@@ -1969,9 +1966,36 @@
     );
   }
 
+  function renderAdminDepartmentsSectionHtml() {
+    const rows = DATA.DEPARTMENTS.map(function (dept, index) {
+      return (
+        '<tr>' +
+          '<td class="admin-table__num">' + (index + 1) + '</td>' +
+          '<td class="nowrap"><strong>' + esc(dept.short) + '</strong></td>' +
+          '<td>' + esc(dept.name) + '</td>' +
+          '<td>' + esc(dept.head || '—') + '</td>' +
+          '<td class="nowrap">' + esc(dept.room || '—') + '</td>' +
+          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="department" data-id="' + esc(dept.id) + '">Изменить</button></td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    return (
+      '<section class="sheet admin-sheet" aria-label="Кафедры">' +
+        '<div class="sheet__top">' +
+          '<div class="sheet__title"><span class="sheet__name">Кафедры</span><span class="sheet__sub">' + DATA.DEPARTMENTS.length + ' ' + J.plural(DATA.DEPARTMENTS.length, 'кафедра', 'кафедры', 'кафедр') + '</span></div>' +
+          '<button type="button" class="btn btn--primary" data-admin-add="department">' + icon('plus') + 'Добавить кафедру</button>' +
+        '</div>' +
+        (rows
+          ? '<div class="table-scroll"><table class="admin-table"><thead><tr><th>№</th><th>Кратко</th><th>Название</th><th>Заведующий</th><th>Кабинет</th><th><span class="sr-only">Действия</span></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+          : '<div class="empty"><p class="empty__title">Кафедр пока нет</p><p class="empty__text">Добавьте первую кафедру.</p></div>') +
+      '</section>'
+    );
+  }
+
   function renderAdminTeachersSectionHtml() {
     const rows = DATA.TEACHERS.map(function (teacher, index) {
-      const depts = teacher.departments.map(function (id) {
+      const depts = (teacher.departments || []).map(function (id) {
         const dept = J.getDepartment(id);
         return dept ? dept.short : id;
       }).join(', ');
@@ -1984,7 +2008,7 @@
           '<td>' + esc(degree) + '</td>' +
           '<td class="nowrap">' + esc(depts) + '</td>' +
           '<td>' + (teacher.email ? '<a class="email-link" href="mailto:' + esc(teacher.email) + '">' + esc(teacher.email) + '</a>' : '<span class="muted">не указан</span>') + '</td>' +
-          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="teacher" data-index="' + index + '">Изменить</button></td>' +
+          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="teacher" data-id="' + esc(teacher.id) + '">Изменить</button></td>' +
         '</tr>'
       );
     }).join('');
@@ -2004,7 +2028,7 @@
 
   function renderAdminGroupsSectionHtml() {
     const totalStudents = DATA.GROUPS.reduce(function (sum, group) { return sum + group.students.length; }, 0);
-    const blocks = DATA.GROUPS.map(function (group, groupIndex) {
+    const blocks = DATA.GROUPS.map(function (group) {
       const dept = J.getDepartment(group.departmentId);
       const studentRows = group.students.map(function (student, studentIndex) {
         return (
@@ -2012,7 +2036,7 @@
             '<td class="admin-table__num">' + (studentIndex + 1) + '</td>' +
             '<td>' + esc(student.name) + '</td>' +
             '<td class="nowrap">' + (student.starosta ? '<span class="status-text status-text--ok">староста</span>' : '—') + '</td>' +
-            '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="student" data-group-index="' + groupIndex + '" data-index="' + studentIndex + '">Изменить</button></td>' +
+            '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="student" data-group-id="' + esc(group.id) + '" data-id="' + esc(student.id) + '">Изменить</button></td>' +
           '</tr>'
         );
       }).join('');
@@ -2025,8 +2049,8 @@
               '<div class="admin-group__meta">' + esc(group.programCode) + ' · ' + esc(group.programName) + ' · ' + group.course + ' курс · кафедра ' + esc(dept ? dept.short : '—') + '</div>' +
             '</div>' +
             '<div class="admin-row-actions">' +
-              '<button type="button" class="btn btn--outline btn--sm" data-admin-add="student" data-group-index="' + groupIndex + '">' + icon('plus') + 'Студент</button>' +
-              '<button type="button" class="btn btn--outline btn--sm" data-admin-edit="group" data-index="' + groupIndex + '">Изменить группу</button>' +
+              '<button type="button" class="btn btn--outline btn--sm" data-admin-add="student" data-group-id="' + esc(group.id) + '">' + icon('plus') + 'Студент</button>' +
+              '<button type="button" class="btn btn--outline btn--sm" data-admin-edit="group" data-id="' + esc(group.id) + '">Изменить группу</button>' +
             '</div>' +
           '</div>' +
           (studentRows
@@ -2051,7 +2075,7 @@
     const rows = DATA.DISCIPLINES.map(function (discipline, index) {
       const teacher = J.getTeacher(discipline.teacherId);
       const dept = J.getDepartment(discipline.departmentId);
-      const groups = discipline.groups.map(function (id) {
+      const groups = (discipline.groups || []).map(function (id) {
         const group = J.getGroup(id);
         return group ? group.code : id;
       }).join(', ');
@@ -2063,7 +2087,7 @@
           '<td class="nowrap">' + esc(dept ? dept.short : '—') + '</td>' +
           '<td>' + esc(groups || '—') + '</td>' +
           '<td class="nowrap">' + esc(discipline.control || '—') + '</td>' +
-          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="discipline" data-index="' + index + '">Изменить</button></td>' +
+          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="discipline" data-id="' + esc(discipline.id) + '">Изменить</button></td>' +
         '</tr>'
       );
     }).join('');
@@ -2082,13 +2106,13 @@
   }
 
   function renderAdminBellsSectionHtml() {
-    const rows = DATA.BELLS.map(function (bell, index) {
+    const rows = DATA.BELLS.map(function (bell) {
       return (
         '<tr>' +
-          '<td class="admin-table__num">' + bell.roman + '</td>' +
-          '<td class="admin-item-title">' + bell.start + '–' + bell.end + '</td>' +
+          '<td class="admin-table__num">' + esc(bell.roman) + '</td>' +
+          '<td class="admin-item-title">' + esc(bell.start) + '–' + esc(bell.end) + '</td>' +
           '<td>' + (bell.breakMinutes ? bell.breakMinutes + ' мин' : '—') + '</td>' +
-          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="bell" data-index="' + index + '">Изменить</button></td>' +
+          '<td class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm" data-admin-edit="bell" data-pair="' + bell.pair + '">Изменить</button></td>' +
         '</tr>'
       );
     }).join('');
@@ -2099,7 +2123,7 @@
           '<div class="sheet__title"><span class="sheet__name">Звонки</span><span class="sheet__sub">во все дни недели — ' + DATA.BELLS.length + ' ' + J.plural(DATA.BELLS.length, 'пара', 'пары', 'пар') + '</span></div>' +
         '</div>' +
         '<div class="table-scroll"><table class="admin-table admin-table--bells"><thead><tr><th>Пара</th><th>Время</th><th>Перерыв после пары</th><th><span class="sr-only">Действия</span></th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
-        '<div class="admin-footnote">Время звонков одинаково для всех дней недели (пн–сб). Оно используется в журнале, в сетке расписания и при выборе пары для нового занятия.</div>' +
+        '<div class="admin-footnote">Время звонков одинаково для всех дней недели (пн–сб). Сервер проверяет отсутствие пересечений между соседними парами.</div>' +
       '</section>'
     );
   }
@@ -2109,34 +2133,39 @@
 
     const tab = ui.route.adminTab || 'schedule';
     let sectionHtml;
-    if (tab === 'teachers') sectionHtml = renderAdminTeachersSectionHtml();
+    if (tab === 'departments') sectionHtml = renderAdminDepartmentsSectionHtml();
+    else if (tab === 'teachers') sectionHtml = renderAdminTeachersSectionHtml();
     else if (tab === 'groups') sectionHtml = renderAdminGroupsSectionHtml();
     else if (tab === 'disciplines') sectionHtml = renderAdminDisciplinesSectionHtml();
     else if (tab === 'bells') sectionHtml = renderAdminBellsSectionHtml();
     else sectionHtml = renderAdminScheduleSectionHtml();
 
     const headAside =
-      '<button type="button" class="btn btn--outline" id="adminResetDataBtn">Сбросить справочники</button>' +
+      '<button type="button" class="btn btn--outline" id="adminBackupBtn">' + icon('download') + 'Бэкап JSON</button>' +
+      '<button type="button" class="btn btn--outline" id="adminRestoreBtn">Импорт JSON</button>' +
+      '<button type="button" class="btn btn--outline" id="adminResetDataBtn">Сбросить всё</button>' +
       '<button type="button" class="btn btn--outline" id="adminLogoutBtn">Выйти</button>';
 
+    const userName = ui.adminUser ? ui.adminUser.username : 'admin';
+
     return (
-      pageHeadHtml('Админ-панель', 'Админ-панель', 'Расписание групп, преподаватели, студенты, дисциплины и звонки. Изменения сохраняются в браузере и сразу видны на всех страницах.', headAside) +
+      pageHeadHtml('Админ-панель', 'Админ-панель', 'Расписание групп, кафедры, преподаватели, студенты, дисциплины и звонки. Все изменения сохраняются в базе данных SQLite на сервере.', headAside) +
       renderAdminTabsHtml(tab) +
-      '<div class="notice">Вы вошли как администратор (демо-доступ). Удаление группы или дисциплины также убирает связанные пары расписания и занятия журнала.</div>' +
+      '<div class="notice">Вы вошли как <strong>' + esc(userName) + '</strong> (серверная сессия). Удаление группы или дисциплины каскадно очищает связанные пары и занятия в БД.</div>' +
       sectionHtml +
       pageFooterHtml()
     );
   }
 
-  /* --- открытие и заполнение общей формы --- */
+  /* --- открытие и заполнение общей формы (по id) --- */
 
-  function getFirstFreeAdminPair(groupId, dayId, excludeIndex) {
+  function getFirstFreeAdminPair(groupId, dayId, excludeSlotId) {
     const pairs = J.getDayPairs(dayId);
     const slots = DATA.SCHEDULE[groupId] || [];
     for (let i = 0; i < pairs.length; i++) {
       const pair = pairs[i];
-      const busy = slots.some(function (slot, index) {
-        return index !== excludeIndex && slot.day === dayId && slot.pair === pair;
+      const busy = slots.some(function (slot) {
+        return slot.id !== excludeSlotId && slot.day === dayId && slot.pair === pair;
       });
       if (!busy) return pair;
     }
@@ -2148,8 +2177,8 @@
     const ctx = {
       type: type,
       mode: mode,
-      index: data.index,
-      groupIndex: data.groupIndex,
+      id: data.id || null,
+      pair: data.pair || null,
       groupId: data.groupId || ui.adminScheduleGroup || (DATA.GROUPS[0] ? DATA.GROUPS[0].id : null)
     };
 
@@ -2163,11 +2192,11 @@
       const group = J.getGroup(ctx.groupId);
       if (!group) return;
       const slots = DATA.SCHEDULE[group.id] || [];
-      const existing = mode === 'edit' ? slots[ctx.index] : null;
+      const existing = mode === 'edit' ? slots.find(function (s) { return s.id === ctx.id; }) : null;
       if (mode === 'edit' && !existing) return;
 
       const day = existing ? existing.day : 1;
-      const pair = existing ? existing.pair : getFirstFreeAdminPair(group.id, day, -1);
+      const pair = existing ? existing.pair : getFirstFreeAdminPair(group.id, day, null);
       const firstDiscipline = J.getDisciplinesForGroup(group.id)[0] || DATA.DISCIPLINES[0];
       const disciplineId = existing ? existing.disciplineId : firstDiscipline.id;
       const typeValue = existing ? existing.type : 'lecture';
@@ -2187,8 +2216,21 @@
           afSelect('af-type', 'Тип занятия', typeValue, Object.keys(DATA.LESSON_TYPES).map(function (key) { return { value: key, label: DATA.LESSON_TYPES[key].label }; })) +
         '</div>' +
         afInput('af-room', 'Аудитория', room, { placeholder: 'Например, 309' });
+    } else if (type === 'department') {
+      const existing = mode === 'edit' ? J.getDepartment(ctx.id) : null;
+      if (mode === 'edit' && !existing) return;
+      eyebrow = 'Кафедры';
+      title = existing ? 'Изменить кафедру' : 'Добавить кафедру';
+      sub = 'Краткое и полное название, заведующий, кабинет';
+      fields =
+        '<div class="form-row">' +
+          afInput('af-dept-short', 'Краткое название', existing ? existing.short : '', { placeholder: 'Например, МиЕ' }) +
+          afInput('af-dept-room', 'Кабинет', existing ? existing.room : '', { placeholder: 'Например, 132а' }) +
+        '</div>' +
+        afInput('af-dept-name', 'Полное название', existing ? existing.name : '', { placeholder: 'Кафедра математики и естествознания' }) +
+        afInput('af-dept-head', 'Заведующий кафедрой', existing ? existing.head : '', { placeholder: 'Фамилия Имя Отчество' });
     } else if (type === 'teacher') {
-      const existing = mode === 'edit' ? DATA.TEACHERS[ctx.index] : null;
+      const existing = mode === 'edit' ? J.getTeacher(ctx.id) : null;
       if (mode === 'edit' && !existing) return;
       eyebrow = 'Преподаватели';
       title = existing ? 'Изменить преподавателя' : 'Добавить преподавателя';
@@ -2206,7 +2248,7 @@
         afChecks('af-dept', 'Кафедры', existing ? existing.departments : [DATA.DEPARTMENTS[0].id], DATA.DEPARTMENTS.map(function (d) { return { value: d.id, label: d.short + ' — ' + d.name }; })) +
         afCheckbox('af-practice', 'Практик (представитель производства)', existing ? !!existing.practice : false);
     } else if (type === 'group') {
-      const existing = mode === 'edit' ? DATA.GROUPS[ctx.index] : null;
+      const existing = mode === 'edit' ? J.getGroup(ctx.id) : null;
       if (mode === 'edit' && !existing) return;
       eyebrow = 'Группы и студенты';
       title = existing ? 'Изменить группу' : 'Добавить группу';
@@ -2225,9 +2267,9 @@
           afSelect('af-color', 'Цвет в расписании', existing ? existing.color : 'blue', ADMIN_TONES) +
         '</div>';
     } else if (type === 'student') {
-      const group = DATA.GROUPS[ctx.groupIndex];
+      const group = J.getGroup(ctx.groupId);
       if (!group) return;
-      const existing = mode === 'edit' ? group.students[ctx.index] : null;
+      const existing = mode === 'edit' ? group.students.find(function (s) { return s.id === ctx.id; }) : null;
       if (mode === 'edit' && !existing) return;
       eyebrow = 'Группа ' + group.code;
       title = existing ? 'Изменить студента' : 'Добавить студента';
@@ -2237,13 +2279,13 @@
         afCheckbox('af-starosta', 'Староста группы', existing ? !!existing.starosta : false);
     } else if (type === 'discipline') {
       if (!DATA.TEACHERS.length) { showToast('Сначала добавьте преподавателя', 'warn'); return; }
-      const existing = mode === 'edit' ? DATA.DISCIPLINES[ctx.index] : null;
+      const existing = mode === 'edit' ? J.getDiscipline(ctx.id) : null;
       if (mode === 'edit' && !existing) return;
       eyebrow = 'Дисциплины';
       title = existing ? 'Изменить дисциплину' : 'Добавить дисциплину';
       sub = 'Название, преподаватель, кафедра, группы и форма контроля';
       const teacherId = existing && J.getTeacher(existing.teacherId) ? existing.teacherId : DATA.TEACHERS[0].id;
-      const selectedGroups = existing ? existing.groups.slice() : [DATA.GROUPS[0].id];
+      const selectedGroups = existing ? existing.groups.slice() : (DATA.GROUPS[0] ? [DATA.GROUPS[0].id] : []);
       fields =
         '<div class="form-row">' +
           afInput('af-disc-name', 'Название дисциплины', existing ? existing.name : '', { placeholder: 'Например, Базы данных' }) +
@@ -2260,7 +2302,7 @@
         afChecks('af-disc-group', 'Группы, в которых ведётся дисциплина', selectedGroups, DATA.GROUPS.map(function (g) { return { value: g.id, label: g.code + ' · ' + g.programName }; })) +
         afTextarea('af-disc-topics', 'Темы занятий (по одной в строке, необязательно)', existing && existing.topics ? existing.topics.join('\n') : '', 4);
     } else if (type === 'bell') {
-      const existing = DATA.BELLS[ctx.index];
+      const existing = DATA.BELLS.find(function (b) { return b.pair === Number(ctx.pair); });
       if (!existing) return;
       eyebrow = 'Звонки · ' + existing.roman + ' пара';
       title = 'Изменить время пары';
@@ -2275,7 +2317,6 @@
       return;
     }
 
-    ctx.groupIndex = data.groupIndex;
     adminModalState = ctx;
     adminDeleteArmed = false;
 
@@ -2291,7 +2332,7 @@
     openModal('adminModal', trigger);
   }
 
-  /* --- сохранение формы --- */
+  /* --- сохранение формы (через API) --- */
 
   function adminFieldValue(id) {
     const el = document.getElementById(id);
@@ -2303,176 +2344,111 @@
     return !!(el && el.checked);
   }
 
-  function handleAdminSubmit(event) {
+  async function handleAdminSubmit(event) {
     event.preventDefault();
     if (!adminModalState) return;
     const ctx = adminModalState;
 
-    if (ctx.type === 'schedule') {
-      const group = J.getGroup(ctx.groupId);
-      if (!group) return showAdminError('Группа не найдена.');
-      const dayId = Number(adminFieldValue('af-day'));
-      const pair = Number(adminFieldValue('af-pair'));
-      const disciplineId = adminFieldValue('af-disc');
-      const discipline = J.getDiscipline(disciplineId);
-      const type = adminFieldValue('af-type');
-      const room = adminFieldValue('af-room').trim();
-
-      if (!dayId || !J.getDayPairs(dayId).length) return showAdminError('Выберите день недели.');
-      if (!pair || !J.getBell(pair, dayId)) return showAdminError('В выбранный день такой пары нет.');
-      if (!discipline) return showAdminError('Выберите дисциплину.');
-
-      const slots = DATA.SCHEDULE[group.id] || [];
-      const conflictIndex = slots.findIndex(function (slot, index) {
-        return index !== ctx.index && slot.day === dayId && slot.pair === pair;
-      });
-      if (conflictIndex !== -1) {
-        const other = J.getDiscipline(slots[conflictIndex].disciplineId);
-        return showAdminError('На это время у группы уже стоит пара' + (other ? ' «' + other.name + '»' : '') + '. Выберите другое время.');
+    try {
+      if (ctx.type === 'schedule') {
+        const body = {
+          groupId: ctx.groupId,
+          day: Number(adminFieldValue('af-day')),
+          pair: Number(adminFieldValue('af-pair')),
+          disciplineId: adminFieldValue('af-disc'),
+          type: adminFieldValue('af-type'),
+          room: adminFieldValue('af-room').trim()
+        };
+        if (ctx.mode === 'edit') await API.updateScheduleSlot(ctx.id, body);
+        else await API.createScheduleSlot(body);
+        return await finishAdminChange(ctx.mode === 'edit' ? 'Пара в расписании изменена' : 'Пара добавлена в расписание');
       }
 
-      if (discipline.groups.indexOf(group.id) === -1) discipline.groups.push(group.id);
-      const newSlot = { day: dayId, pair: pair, disciplineId: disciplineId, type: DATA.LESSON_TYPES[type] ? type : 'lecture', room: room };
-      if (ctx.mode === 'edit') slots[ctx.index] = newSlot;
-      else slots.push(newSlot);
-      slots.sort(function (a, b) { return a.day - b.day || a.pair - b.pair; });
-      DATA.SCHEDULE[group.id] = slots;
-      return finishAdminChange(ctx.mode === 'edit' ? 'Пара в расписании изменена' : 'Пара добавлена в расписание');
-    }
-
-    if (ctx.type === 'teacher') {
-      const name = adminFieldValue('af-name').trim();
-      if (!name) return showAdminError('Укажите ФИО преподавателя.');
-      const departments = DATA.DEPARTMENTS.map(function (d) { return d.id; }).filter(function (id) { return adminFieldChecked('af-dept-' + id); });
-      if (!departments.length) return showAdminError('Выберите хотя бы одну кафедру.');
-      const patch = {
-        name: name,
-        departments: departments,
-        position: adminFieldValue('af-position').trim() || 'преподаватель',
-        degree: adminFieldValue('af-degree').trim(),
-        title: adminFieldValue('af-title').trim(),
-        email: adminFieldValue('af-email').trim()
-      };
-      if (adminFieldChecked('af-practice')) patch.practice = true;
-
-      if (ctx.mode === 'edit') {
-        const existing = DATA.TEACHERS[ctx.index];
-        if (!existing) return showAdminError('Преподаватель не найден.');
-        DATA.TEACHERS[ctx.index] = Object.assign({}, existing, patch);
-        if (!patch.practice) delete DATA.TEACHERS[ctx.index].practice;
-      } else {
-        patch.id = uniqueAdminId('t', function (id) { return DATA.TEACHERS.some(function (t) { return t.id === id; }); });
-        DATA.TEACHERS.push(patch);
+      if (ctx.type === 'department') {
+        const body = {
+          short: adminFieldValue('af-dept-short').trim(),
+          name: adminFieldValue('af-dept-name').trim(),
+          head: adminFieldValue('af-dept-head').trim(),
+          room: adminFieldValue('af-dept-room').trim()
+        };
+        if (ctx.mode === 'edit') await API.updateDepartment(ctx.id, body);
+        else await API.createDepartment(body);
+        return await finishAdminChange(ctx.mode === 'edit' ? 'Данные кафедры сохранены' : 'Кафедра добавлена');
       }
-      return finishAdminChange(ctx.mode === 'edit' ? 'Данные преподавателя сохранены' : 'Преподаватель добавлен');
-    }
 
-    if (ctx.type === 'group') {
-      const code = adminFieldValue('af-code').trim();
-      if (!code) return showAdminError('Укажите код группы.');
-      if (DATA.GROUPS.some(function (g, index) { return index !== ctx.index && g.code.toLowerCase() === code.toLowerCase(); })) {
-        return showAdminError('Группа с таким кодом уже есть.');
+      if (ctx.type === 'teacher') {
+        const departments = DATA.DEPARTMENTS.map(function (d) { return d.id; }).filter(function (id) { return adminFieldChecked('af-dept-' + id); });
+        const body = {
+          name: adminFieldValue('af-name').trim(),
+          departments: departments,
+          position: adminFieldValue('af-position').trim() || 'преподаватель',
+          degree: adminFieldValue('af-degree').trim(),
+          title: adminFieldValue('af-title').trim(),
+          email: adminFieldValue('af-email').trim(),
+          practice: adminFieldChecked('af-practice')
+        };
+        if (ctx.mode === 'edit') await API.updateTeacher(ctx.id, body);
+        else await API.createTeacher(body);
+        return await finishAdminChange(ctx.mode === 'edit' ? 'Данные преподавателя сохранены' : 'Преподаватель добавлен');
       }
-      const course = Number(adminFieldValue('af-course'));
-      if (!Number.isFinite(course) || course < 1 || course > 6) return showAdminError('Курс должен быть числом от 1 до 6.');
-      const patch = {
-        code: code,
-        programCode: adminFieldValue('af-program-code').trim(),
-        programName: adminFieldValue('af-program-name').trim() || 'Направление не указано',
-        course: Math.round(course),
-        departmentId: adminFieldValue('af-department'),
-        color: adminFieldValue('af-color') || 'blue'
-      };
 
-      if (ctx.mode === 'edit') {
-        const existing = DATA.GROUPS[ctx.index];
-        if (!existing) return showAdminError('Группа не найдена.');
-        Object.assign(existing, patch);
-      } else {
-        const id = uniqueAdminId('g', function (id) { return DATA.GROUPS.some(function (g) { return g.id === id; }); });
-        DATA.GROUPS.push(Object.assign({ id: id }, patch, { students: [] }));
-        DATA.SCHEDULE[id] = [];
+      if (ctx.type === 'group') {
+        const body = {
+          code: adminFieldValue('af-code').trim(),
+          programCode: adminFieldValue('af-program-code').trim(),
+          programName: adminFieldValue('af-program-name').trim() || 'Направление не указано',
+          course: Number(adminFieldValue('af-course')),
+          departmentId: adminFieldValue('af-department'),
+          color: adminFieldValue('af-color') || 'blue'
+        };
+        if (ctx.mode === 'edit') await API.updateGroup(ctx.id, body);
+        else await API.createGroup(body);
+        return await finishAdminChange(ctx.mode === 'edit' ? 'Данные группы сохранены' : 'Группа добавлена');
       }
-      return finishAdminChange(ctx.mode === 'edit' ? 'Данные группы сохранены' : 'Группа добавлена');
-    }
 
-    if (ctx.type === 'student') {
-      const group = DATA.GROUPS[ctx.groupIndex];
-      if (!group) return showAdminError('Группа не найдена.');
-      const name = adminFieldValue('af-student-name').trim();
-      if (!name) return showAdminError('Укажите ФИО студента.');
-      const makeStarosta = adminFieldChecked('af-starosta');
-
-      if (ctx.mode === 'edit') {
-        const existing = group.students[ctx.index];
-        if (!existing) return showAdminError('Студент не найден.');
-        existing.name = name;
-        if (makeStarosta) group.students.forEach(function (student) { student.starosta = student === existing; });
-        else existing.starosta = false;
-      } else {
-        const id = uniqueAdminId('s', function (id) {
-          return DATA.GROUPS.some(function (g) { return g.students.some(function (student) { return student.id === id; }); });
-        });
-        const newStudent = { id: id, name: name, starosta: false };
-        if (makeStarosta) {
-          group.students.forEach(function (student) { student.starosta = false; });
-          newStudent.starosta = true;
-        }
-        group.students.push(newStudent);
+      if (ctx.type === 'student') {
+        const body = {
+          name: adminFieldValue('af-student-name').trim(),
+          starosta: adminFieldChecked('af-starosta')
+        };
+        if (ctx.mode === 'edit') await API.updateStudent(ctx.id, body);
+        else await API.createStudent(ctx.groupId, body);
+        return await finishAdminChange(ctx.mode === 'edit' ? 'Данные студента сохранены' : 'Студент добавлен');
       }
-      return finishAdminChange(ctx.mode === 'edit' ? 'Данные студента сохранены' : 'Студент добавлен');
-    }
 
-    if (ctx.type === 'discipline') {
-      const name = adminFieldValue('af-disc-name').trim();
-      if (!name) return showAdminError('Укажите название дисциплины.');
-      const teacherId = adminFieldValue('af-disc-teacher');
-      if (!J.getTeacher(teacherId)) return showAdminError('Выберите преподавателя.');
-      const groupIds = DATA.GROUPS.map(function (g) { return g.id; }).filter(function (id) { return adminFieldChecked('af-disc-group-' + id); });
-      if (!groupIds.length) return showAdminError('Выберите хотя бы одну группу.');
-      const topics = adminFieldValue('af-disc-topics').split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
-      const patch = {
-        name: name,
-        shortName: adminFieldValue('af-disc-short').trim() || name,
-        teacherId: teacherId,
-        departmentId: adminFieldValue('af-disc-department'),
-        groups: groupIds,
-        color: adminFieldValue('af-disc-color') || 'blue',
-        control: adminFieldValue('af-disc-control') || 'Экзамен',
-        topics: topics
-      };
-
-      if (ctx.mode === 'edit') {
-        const existing = DATA.DISCIPLINES[ctx.index];
-        if (!existing) return showAdminError('Дисциплина не найдена.');
-        const removedGroups = existing.groups.filter(function (id) { return groupIds.indexOf(id) === -1; });
-        Object.assign(existing, patch);
-        removedGroups.forEach(function (groupId) {
-          DATA.SCHEDULE[groupId] = (DATA.SCHEDULE[groupId] || []).filter(function (slot) { return slot.disciplineId !== existing.id; });
-          removeStateLessons(function (lesson) { return lesson.disciplineId === existing.id && lesson.groupId === groupId; });
-        });
-      } else {
-        const discipline = Object.assign({
-          id: uniqueAdminId('d', function (id) { return DATA.DISCIPLINES.some(function (d) { return d.id === id; }); })
-        }, patch);
-        DATA.DISCIPLINES.push(discipline);
+      if (ctx.type === 'discipline') {
+        const groupIds = DATA.GROUPS.map(function (g) { return g.id; }).filter(function (id) { return adminFieldChecked('af-disc-group-' + id); });
+        const topics = adminFieldValue('af-disc-topics').split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+        const body = {
+          name: adminFieldValue('af-disc-name').trim(),
+          shortName: adminFieldValue('af-disc-short').trim(),
+          teacherId: adminFieldValue('af-disc-teacher'),
+          departmentId: adminFieldValue('af-disc-department'),
+          groups: groupIds,
+          color: adminFieldValue('af-disc-color') || 'blue',
+          control: adminFieldValue('af-disc-control') || 'Экзамен',
+          topics: topics
+        };
+        if (ctx.mode === 'edit') await API.updateDiscipline(ctx.id, body);
+        else await API.createDiscipline(body);
+        return await finishAdminChange(ctx.mode === 'edit' ? 'Дисциплина сохранена' : 'Дисциплина добавлена');
       }
-      return finishAdminChange(ctx.mode === 'edit' ? 'Дисциплина сохранена' : 'Дисциплина добавлена');
-    }
 
-    if (ctx.type === 'bell') {
-      const bell = DATA.BELLS[ctx.index];
-      if (!bell) return showAdminError('Пара не найдена.');
-      const start = adminFieldValue('af-bell-start');
-      const end = adminFieldValue('af-bell-end');
-      const breakMinutes = Number(adminFieldValue('af-bell-break'));
-      if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return showAdminError('Укажите время в формате ЧЧ:ММ.');
-      if (end <= start) return showAdminError('Конец пары должен быть позже начала.');
-      if (!Number.isFinite(breakMinutes) || breakMinutes < 0 || breakMinutes > 180) return showAdminError('Перерыв должен быть от 0 до 180 минут.');
-      bell.start = start;
-      bell.end = end;
-      bell.breakMinutes = Math.round(breakMinutes);
-      return finishAdminChange('Время пары сохранено');
+      if (ctx.type === 'bell') {
+        const body = {
+          start: adminFieldValue('af-bell-start'),
+          end: adminFieldValue('af-bell-end'),
+          breakMinutes: Number(adminFieldValue('af-bell-break'))
+        };
+        await API.updateBell(ctx.pair, body);
+        return await finishAdminChange('Время пары сохранено');
+      }
+    } catch (error) {
+      if (error && error.status === 401) {
+        handleApiError(error);
+        return;
+      }
+      showAdminError((error && error.message) || 'Не удалось сохранить изменения.');
     }
   }
 
@@ -2489,70 +2465,89 @@
     performAdminDelete();
   }
 
-  function performAdminDelete() {
+  async function performAdminDelete() {
     const ctx = adminModalState;
     if (!ctx) return;
 
-    if (ctx.type === 'schedule') {
-      const slots = DATA.SCHEDULE[ctx.groupId] || [];
-      if (ctx.index === undefined || !slots[ctx.index]) return showAdminError('Пара не найдена.');
-      slots.splice(ctx.index, 1);
-      DATA.SCHEDULE[ctx.groupId] = slots;
-      return finishAdminChange('Пара удалена из расписания');
-    }
-
-    if (ctx.type === 'teacher') {
-      const teacher = DATA.TEACHERS[ctx.index];
-      if (!teacher) return showAdminError('Преподаватель не найден.');
-      const used = DATA.DISCIPLINES.filter(function (d) { return d.teacherId === teacher.id; });
-      if (used.length) {
-        resetAdminDeleteButton();
-        return showAdminError('Нельзя удалить преподавателя: он указан в дисциплинах «' + used.map(function (d) { return d.name; }).join('», «') + '». Сначала назначьте другого преподавателя.');
+    try {
+      if (ctx.type === 'schedule') {
+        await API.deleteScheduleSlot(ctx.id);
+        return await finishAdminChange('Пара удалена из расписания');
       }
-      DATA.TEACHERS.splice(ctx.index, 1);
-      return finishAdminChange('Преподаватель удалён');
-    }
-
-    if (ctx.type === 'group') {
-      if (DATA.GROUPS.length <= 1) {
-        resetAdminDeleteButton();
-        return showAdminError('Нельзя удалить единственную группу.');
+      if (ctx.type === 'department') {
+        await API.deleteDepartment(ctx.id);
+        return await finishAdminChange('Кафедра удалена');
       }
-      const group = DATA.GROUPS[ctx.index];
-      if (!group) return showAdminError('Группа не найдена.');
-      DATA.GROUPS.splice(ctx.index, 1);
-      delete DATA.SCHEDULE[group.id];
-      DATA.DISCIPLINES.forEach(function (discipline) {
-        discipline.groups = discipline.groups.filter(function (id) { return id !== group.id; });
-      });
-      removeStateLessons(function (lesson) { return lesson.groupId === group.id; });
-      if (ui.adminScheduleGroup === group.id) ui.adminScheduleGroup = null;
-      return finishAdminChange('Группа и её данные удалены');
-    }
-
-    if (ctx.type === 'student') {
-      const group = DATA.GROUPS[ctx.groupIndex];
-      if (!group) return showAdminError('Группа не найдена.');
-      const student = group.students[ctx.index];
-      if (!student) return showAdminError('Студент не найден.');
-      group.students.splice(ctx.index, 1);
-      removeStudentRecords(student.id);
-      return finishAdminChange('Студент удалён');
-    }
-
-    if (ctx.type === 'discipline') {
-      if (DATA.DISCIPLINES.length <= 1) {
-        resetAdminDeleteButton();
-        return showAdminError('Нельзя удалить единственную дисциплину.');
+      if (ctx.type === 'teacher') {
+        await API.deleteTeacher(ctx.id);
+        return await finishAdminChange('Преподаватель удалён');
       }
-      const discipline = DATA.DISCIPLINES[ctx.index];
-      if (!discipline) return showAdminError('Дисциплина не найдена.');
-      DATA.DISCIPLINES.splice(ctx.index, 1);
-      Object.keys(DATA.SCHEDULE).forEach(function (groupId) {
-        DATA.SCHEDULE[groupId] = (DATA.SCHEDULE[groupId] || []).filter(function (slot) { return slot.disciplineId !== discipline.id; });
-      });
-      removeStateLessons(function (lesson) { return lesson.disciplineId === discipline.id; });
-      return finishAdminChange('Дисциплина и связанные занятия удалены');
+      if (ctx.type === 'group') {
+        await API.deleteGroup(ctx.id);
+        if (ui.adminScheduleGroup === ctx.id) ui.adminScheduleGroup = null;
+        return await finishAdminChange('Группа и её данные удалены');
+      }
+      if (ctx.type === 'student') {
+        await API.deleteStudent(ctx.id);
+        return await finishAdminChange('Студент удалён');
+      }
+      if (ctx.type === 'discipline') {
+        await API.deleteDiscipline(ctx.id);
+        return await finishAdminChange('Дисциплина и связанные занятия удалены');
+      }
+    } catch (error) {
+      resetAdminDeleteButton();
+      if (error && error.status === 401) {
+        handleApiError(error);
+        return;
+      }
+      showAdminError((error && error.message) || 'Не удалось удалить запись.');
+    }
+  }
+
+  /* --- резервная копия JSON --- */
+
+  async function handleBackupDownload() {
+    try {
+      const backup = await API.downloadBackup();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'ejournal-backup-' + stamp + '.json';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showToast('Резервная копия JSON скачана');
+    } catch (error) {
+      handleApiError(error, 'Не удалось скачать резервную копию.');
+    }
+  }
+
+  async function handleRestoreFileSelected(event) {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const confirmed = window.confirm('Восстановить базу данных из выбранного JSON-файла? Текущие данные в SQLite будут полностью заменены.');
+    if (!confirmed) return;
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const snapshot = await API.restoreBackup(parsed);
+      applyBootstrap(snapshot);
+      ui.adminScheduleGroup = null;
+      render();
+      showToast('База данных восстановлена из резервной копии');
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        showToast('Не удалось прочитать JSON-файл: проверьте формат.', 'warn');
+        return;
+      }
+      handleApiError(error, 'Не удалось восстановить данные из файла.');
     }
   }
 
@@ -2567,29 +2562,46 @@
 
     const logoutBtn = document.getElementById('adminLogoutBtn');
     if (logoutBtn) {
-      logoutBtn.addEventListener('click', function () {
+      logoutBtn.addEventListener('click', async function () {
+        try {
+          await API.logout();
+        } catch {
+          // очистим состояние на клиенте в любом случае
+        }
         ui.adminLoggedIn = false;
-        saveAdminSession(false);
+        ui.adminUser = null;
         render();
         showToast('Вы вышли из админ-панели');
       });
     }
 
+    const backupBtn = document.getElementById('adminBackupBtn');
+    if (backupBtn) backupBtn.addEventListener('click', handleBackupDownload);
+
+    const restoreBtn = document.getElementById('adminRestoreBtn');
+    if (restoreBtn && els.restoreBackupInput) {
+      restoreBtn.addEventListener('click', function () {
+        els.restoreBackupInput.click();
+      });
+    }
+
     const resetBtn = document.getElementById('adminResetDataBtn');
     if (resetBtn) {
-      resetBtn.addEventListener('click', function () {
-        const confirmed = window.confirm('Сбросить справочники, расписание и журнал к исходным демонстрационным данным? Все изменения из админ-панели будут потеряны.');
+      resetBtn.addEventListener('click', async function () {
+        const confirmed = window.confirm('Сбросить справочники, расписание и журнал в SQLite к исходным демонстрационным данным? Все изменения будут потеряны.');
         if (!confirmed) return;
-        J.resetData();
-        J.rebuildLookups();
-        state = J.resetState();
-        ui.teacherDept = 'all';
-        ui.teacherSearch = '';
-        ui.analyticsOnlyRisk = false;
-        ui.adminScheduleGroup = null;
-        updateStorageIndicator();
-        render();
-        showToast('Справочники и журнал сброшены к исходным данным');
+        try {
+          const snapshot = await API.resetAll();
+          applyBootstrap(snapshot);
+          ui.teacherDept = 'all';
+          ui.teacherSearch = '';
+          ui.analyticsOnlyRisk = false;
+          ui.adminScheduleGroup = null;
+          render();
+          showToast('База данных сброшена к исходным данным');
+        } catch (error) {
+          handleApiError(error, 'Не удалось сбросить базу данных.');
+        }
       });
     }
 
@@ -2604,10 +2616,8 @@
     els.page.querySelectorAll('[data-admin-add]').forEach(function (button) {
       button.addEventListener('click', function () {
         const type = button.getAttribute('data-admin-add');
-        const groupIndexAttr = button.getAttribute('data-group-index');
         openAdminModal(type, 'add', {
-          groupIndex: groupIndexAttr !== null ? Number(groupIndexAttr) : undefined,
-          groupId: ui.adminScheduleGroup
+          groupId: button.getAttribute('data-group-id') || ui.adminScheduleGroup
         }, button);
       });
     });
@@ -2615,11 +2625,11 @@
     els.page.querySelectorAll('[data-admin-edit]').forEach(function (button) {
       button.addEventListener('click', function () {
         const type = button.getAttribute('data-admin-edit');
-        const groupIndexAttr = button.getAttribute('data-group-index');
+        const pairAttr = button.getAttribute('data-pair');
         openAdminModal(type, 'edit', {
-          index: Number(button.getAttribute('data-index')),
-          groupIndex: groupIndexAttr !== null ? Number(groupIndexAttr) : undefined,
-          groupId: ui.adminScheduleGroup
+          id: button.getAttribute('data-id'),
+          pair: pairAttr !== null ? Number(pairAttr) : null,
+          groupId: button.getAttribute('data-group-id') || ui.adminScheduleGroup
         }, button);
       });
     });
@@ -2629,9 +2639,28 @@
   /* Отрисовка и запуск                                                  */
   /* ================================================================== */
 
+  function renderServerErrorHtml() {
+    return (
+      '<section class="sheet">' +
+        '<div class="empty">' +
+          '<p class="empty__title">Не удалось подключиться к серверу</p>' +
+          '<p class="empty__text">' + esc(bootError || 'Запустите бэкенд командой npm start и обновите страницу.') + '</p>' +
+          '<button type="button" class="btn btn--primary" id="retryBootBtn">Повторить подключение</button>' +
+        '</div>' +
+      '</section>'
+    );
+  }
+
   function render() {
     destroyCharts();
     updateNav(ui.route.page);
+
+    if (!bootstrapped) {
+      els.page.innerHTML = bootError ? renderServerErrorHtml() : '<section class="sheet"><div class="empty"><p class="empty__title">Загрузка данных…</p></div></section>';
+      const retryBtn = document.getElementById('retryBootBtn');
+      if (retryBtn) retryBtn.addEventListener('click', bootstrapAndRender);
+      return;
+    }
 
     let html = '';
     if (ui.route.page === 'journal') html = renderJournalHtml();
@@ -2649,33 +2678,52 @@
     else bindAdminEvents();
   }
 
-  function handleReset() {
-    const confirmed = window.confirm('Сбросить занятия и отметки журнала к исходным демонстрационным данным? Изменения расписания и справочников из админ-панели сохранятся.');
+  async function handleReset() {
+    const confirmed = window.confirm('Сбросить занятия и отметки журнала к исходным демонстрационным данным? Изменения расписания и справочников сохранятся.');
     if (!confirmed) return;
-    state = J.resetState();
-    updateStorageIndicator();
+    try {
+      const result = await API.resetJournal();
+      state = result.state;
+      serverOnline = true;
+      updateStorageIndicator();
+      render();
+      showToast('Журнал восстановлен по исходным данным');
+    } catch (error) {
+      handleApiError(error, 'Не удалось сбросить журнал.');
+    }
+  }
+
+  async function bootstrapAndRender() {
+    bootError = '';
     render();
-    showToast('Журнал восстановлен по исходным данным');
+    try {
+      await refreshFromServer();
+      if (!location.hash || location.hash.indexOf('#overview') === 0) {
+        try { history.replaceState(null, '', '#journal'); } catch (error) { location.hash = '#journal'; }
+      }
+      applyRoute(normalizeRoute(parseHash()), { initial: true });
+    } catch (error) {
+      serverOnline = false;
+      bootstrapped = false;
+      bootError = (error && error.message) || 'Не удалось загрузить данные с сервера.';
+      updateStorageIndicator();
+      render();
+    }
   }
 
   function init() {
-    /* Учебный период в шапке */
     const period = getAcademicPeriod(new Date());
     if (els.headerPeriod) els.headerPeriod.textContent = period.yearLabel + ' · ' + period.semester;
     updateStorageIndicator();
 
-    /* Статические обработчики */
     bindModalEvents();
     document.addEventListener('keydown', handleGlobalKeydown);
 
     if (els.resetDataBtn) els.resetDataBtn.addEventListener('click', handleReset);
+    if (els.restoreBackupInput) els.restoreBackupInput.addEventListener('change', handleRestoreFileSelected);
     window.addEventListener('hashchange', handleRouteChange);
 
-    /* Первый маршрут: открываем журнал */
-    if (!location.hash || location.hash.indexOf('#overview') === 0) {
-      try { history.replaceState(null, '', '#journal'); } catch (error) { location.hash = '#journal'; }
-    }
-    applyRoute(normalizeRoute(parseHash()), { initial: true });
+    bootstrapAndRender();
   }
 
   init();
