@@ -1431,7 +1431,7 @@ export function createRepository(db, rootDir) {
     // Проверяем, что новый состав потока не нарушает вместимость уже стоящих в расписании аудиторий и занятий.
     const usedRooms = db
       .prepare(
-        `SELECT room, capacity FROM rooms
+        `SELECT name AS room, capacity FROM rooms
          WHERE name IN (
            SELECT room FROM schedule_slots WHERE stream_id = ?
            UNION

@@ -436,6 +436,21 @@ describe('Electronic Journal REST API & SQLite backend', () => {
     assert.equal(eeRecord.status, 200);
     assert.deepEqual(eeRecord.data.record.marks, ['present', 'late']);
 
+    // Обновление потока с уже созданными парой и занятием не должно падать с 500
+    // (регрессия на SQL-запрос вместимости аудитории в updateStream).
+    const updatedStream = await api(`/api/admin/streams/${combinedId}`, {
+      method: 'PUT',
+      cookie: adminCookie,
+      body: {
+        name: 'Английский — объединённый поток (обновлён)',
+        disciplineId: 'english',
+        teacherId: 'eliseeva',
+        groups: ['pi-24', 'ee-24'],
+      },
+    });
+    assert.equal(updatedStream.status, 200);
+    assert.equal(updatedStream.data.stream.name, 'Английский — объединённый поток (обновлён)');
+
     // Удаляем тестовые данные.
     assert.equal((await api(`/api/lessons/${lessonId}`, { method: 'DELETE' })).status, 200);
     assert.equal((await api(`/api/admin/schedule/${slotId}`, { method: 'DELETE', cookie: adminCookie })).status, 200);
