@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { ROOT_DIR } from './config.js';
 
 const FALLBACK_ROOMS = [
+  { name: '101', capacity: 60 },
   { name: '112', capacity: 30 },
   { name: '128', capacity: 16 },
   { name: '135', capacity: 28 },

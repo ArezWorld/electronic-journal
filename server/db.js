@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const DEFAULT_ROOMS = [
+  { name: '101', capacity: 60 },
   { name: '112', capacity: 30 },
   { name: '128', capacity: 16 },
   { name: '135', capacity: 28 },

@@ -1720,8 +1720,16 @@ select.input {
   padding: 15px 20px 13px;
   border-bottom: 1px solid var(--rule);
 }
+.report-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  flex: 1 1 520px;
+  min-width: 0;
+}
 .report-head .field {
-  flex: 0 1 290px;
+  flex: 1 1 190px;
+  max-width: 280px;
 }
 .report-summary {
   display: flex;

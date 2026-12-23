@@ -378,16 +378,36 @@
     };
   }
 
+  function hasAnalyticsFilters(disciplineId, teacherId) {
+    return Boolean(
+      (disciplineId && disciplineId !== 'all') ||
+      (teacherId && teacherId !== 'all')
+    );
+  }
+
+  function getAnalyticsLessonsForGroup(state, groupId, disciplineId, teacherId) {
+    return state.lessons.filter(function (lesson) {
+      if (!lessonIncludesGroup(lesson, groupId)) return false;
+      if (disciplineId && disciplineId !== 'all' && lesson.disciplineId !== disciplineId) return false;
+      if (teacherId && teacherId !== 'all' && lesson.teacherId !== teacherId) return false;
+      return true;
+    });
+  }
+
   /*
-   * Строки для аналитики: все студенты выбранной группы (или всех групп)
+   * Строки для аналитики: студенты выбранной группы (или всех групп)
    * со средним баллом, посещаемостью и статусом риска.
+   * Можно ограничить выборку дисциплиной и преподавателем — тогда
+   * расчёты совпадают с журналом для того же набора занятий.
    */
-  function getStudentAnalytics(state, groupId) {
+  function getStudentAnalytics(state, groupId, disciplineId, teacherId) {
     const groups = groupId === 'all' ? DATA.GROUPS : [getGroup(groupId)].filter(Boolean);
+    const filtered = hasAnalyticsFilters(disciplineId, teacherId);
     const rows = [];
 
     groups.forEach(function (group) {
-      const lessons = state.lessons.filter(function (lesson) { return lessonIncludesGroup(lesson, group.id); });
+      const lessons = getAnalyticsLessonsForGroup(state, group.id, disciplineId, teacherId);
+      if (filtered && !lessons.length) return;
       group.students.forEach(function (student) {
         const stats = getStudentStats(state, student.id, lessons);
         rows.push({
@@ -403,8 +423,8 @@
     return rows;
   }
 
-  function getAttentionStudents(state, groupId) {
-    const rows = getStudentAnalytics(state, groupId).filter(function (row) { return row.risk !== 'ok'; });
+  function getAttentionStudents(state, groupId, disciplineId, teacherId) {
+    const rows = getStudentAnalytics(state, groupId, disciplineId, teacherId).filter(function (row) { return row.risk !== 'ok'; });
     const severity = { critical: 0, risk: 1 };
     rows.sort(function (a, b) {
       const bySeverity = severity[a.risk] - severity[b.risk];
@@ -419,17 +439,18 @@
     return rows;
   }
 
-  function getGradeDistribution(state, groupId) {
+  function getGradeDistribution(state, groupId, disciplineId, teacherId) {
     const distribution = { 5: 0, 4: 0, 3: 0, 2: 0 };
     const groups = groupId === 'all' ? DATA.GROUPS : [getGroup(groupId)].filter(Boolean);
+    const filtered = hasAnalyticsFilters(disciplineId, teacherId);
 
     groups.forEach(function (group) {
-      state.lessons.forEach(function (lesson) {
-        if (!lessonIncludesGroup(lesson, group.id)) return;
-        const lessonRecords = state.records[lesson.id] || {};
-        Object.keys(lessonRecords).forEach(function (studentId) {
-          const grade = lessonRecords[studentId].grade;
-          if (grade === 2 || grade === 3 || grade === 4 || grade === 5) distribution[grade]++;
+      const lessons = getAnalyticsLessonsForGroup(state, group.id, disciplineId, teacherId);
+      if (filtered && !lessons.length) return;
+      lessons.forEach(function (lesson) {
+        group.students.forEach(function (student) {
+          const record = getRecord(state, lesson.id, student.id);
+          if (record && isValidGrade(record.grade)) distribution[record.grade]++;
         });
       });
     });
@@ -438,14 +459,16 @@
   }
 
   /*
-   * Сводка по выбранной группе или по всем группам — для KPI и графиков.
+   * Сводка по выбранной группе (или всем группам) с учётом дисциплины
+   * и преподавателя — для KPI, графика и распределения оценок.
    */
-  function getScopeSummary(state, groupId) {
-    const rows = getStudentAnalytics(state, groupId);
-    const distribution = getGradeDistribution(state, groupId);
+  function getScopeSummary(state, groupId, disciplineId, teacherId) {
+    const rows = getStudentAnalytics(state, groupId, disciplineId, teacherId);
+    const distribution = getGradeDistribution(state, groupId, disciplineId, teacherId);
+    const filtered = hasAnalyticsFilters(disciplineId, teacherId);
     const summary = {
       studentsCount: rows.length,
-      groupsCount: groupId === 'all' ? DATA.GROUPS.length : 1,
+      groupsCount: 1,
       avgGrade: null,
       gradeCount: 0,
       attendancePct: null,
@@ -483,7 +506,28 @@
     summary.attendancePct = totalHours ? Math.round((attended / totalHours) * 100) : null;
     summary.riskOnlyCount = summary.riskCount - summary.criticalCount;
 
-    const groups = groupId === 'all' ? DATA.GROUPS : [getGroup(groupId)].filter(Boolean);
+    let groups;
+    if (groupId === 'all') {
+      if (filtered) {
+        const seen = {};
+        groups = [];
+        rows.forEach(function (row) {
+          if (seen[row.group.id]) return;
+          seen[row.group.id] = true;
+          groups.push(row.group);
+        });
+        // Сохраняем порядок групп из справочника.
+        groups = DATA.GROUPS.filter(function (group) { return seen[group.id]; });
+      } else {
+        groups = DATA.GROUPS;
+      }
+    } else {
+      groups = [getGroup(groupId)].filter(Boolean).filter(function (group) {
+        return !filtered || rows.some(function (row) { return row.group.id === group.id; });
+      });
+    }
+    summary.groupsCount = groups.length;
+
     summary.groupSummaries = groups.map(function (group) {
       const groupRows = rows.filter(function (row) { return row.group.id === group.id; });
       let gSum = 0;
@@ -500,7 +544,7 @@
       });
       return {
         group: group,
-        studentsCount: group.students.length,
+        studentsCount: groupRows.length,
         avgGrade: gCount ? gSum / gCount : null,
         attendancePct: gTotal ? Math.round((gAttended / gTotal) * 100) : null,
         riskCount: gRisk

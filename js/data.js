@@ -278,7 +278,7 @@
       teacherId: 'eliseeva',
       teacherIds: ['eliseeva', 'nechetov'],
       departmentId: 'gisen',
-      groups: ['pi-24', 'ee-24'],
+      groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24'],
       color: 'amber',
       control: 'Зачёт',
       topics: [
@@ -288,6 +288,44 @@
         'Software and Hardware',
         'Academic Reading and Note-Taking',
         'Presenting a Project in English'
+      ]
+    },
+    {
+      id: 'history',
+      name: 'История России',
+      shortName: 'История России',
+      teacherId: 'musafirov',
+      teacherIds: ['musafirov'],
+      departmentId: 'gisen',
+      groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24'],
+      color: 'green',
+      control: 'Зачёт',
+      topics: [
+        'Древнерусское государство',
+        'Россия в эпоху реформ',
+        'Промышленный переворот в России',
+        'Россия в XX веке',
+        'Великая Отечественная война',
+        'Современная Россия'
+      ]
+    },
+    {
+      id: 'philosophy',
+      name: 'Философия',
+      shortName: 'Философия',
+      teacherId: 'zenchenko',
+      teacherIds: ['zenchenko'],
+      departmentId: 'gisen',
+      groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24'],
+      color: 'cyan',
+      control: 'Диф. зачёт',
+      topics: [
+        'Античная философия',
+        'Философия Нового времени',
+        'Русская философия',
+        'Бытие и сознание',
+        'Познание и наука',
+        'Этика и современное общество'
       ]
     },
     {
@@ -550,42 +588,62 @@
     'pi-24': [
       { day: 1, pair: 1, disciplineId: 'databases', type: 'lecture', room: '309' },
       { day: 1, pair: 2, disciplineId: 'operating-systems', type: 'lecture', room: '309' },
+      { day: 1, pair: 4, streamId: 'stream-english-pi-ek', disciplineId: 'english', type: 'practice', room: '404' },
       { day: 2, pair: 2, disciplineId: 'discrete-math', type: 'practice', room: '214' },
       { day: 3, pair: 1, disciplineId: 'databases', type: 'lab', room: '305' },
-      { day: 3, pair: 2, disciplineId: 'english', type: 'practice', room: '402' },
       { day: 4, pair: 1, disciplineId: 'operating-systems', type: 'lab', room: '305' },
       { day: 4, pair: 2, disciplineId: 'discrete-math', type: 'lecture', room: '214' },
-      { day: 5, pair: 2, disciplineId: 'english', type: 'practice', room: '402' }
+      { day: 4, pair: 4, streamId: 'stream-english-pi-ek', disciplineId: 'english', type: 'practice', room: '404' },
+      { day: 6, pair: 1, streamId: 'stream-history-all', disciplineId: 'history', type: 'lecture', room: '101' },
+      { day: 6, pair: 2, streamId: 'stream-history-all', disciplineId: 'history', type: 'practice', room: '101' },
+      { day: 6, pair: 3, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'lecture', room: '101' },
+      { day: 6, pair: 4, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'practice', room: '101' }
     ],
     'ee-24': [
       { day: 1, pair: 1, disciplineId: 'electric-drive', type: 'lecture', room: '128' },
       { day: 2, pair: 1, disciplineId: 'thermal-plants', type: 'lecture', room: '135' },
       { day: 2, pair: 2, disciplineId: 'electric-drive', type: 'lab', room: '128' },
+      { day: 2, pair: 4, streamId: 'stream-english-ee-mt', disciplineId: 'english', type: 'practice', room: '404' },
       { day: 3, pair: 2, disciplineId: 'power-supply', type: 'lecture', room: '135' },
-      { day: 4, pair: 1, disciplineId: 'english', type: 'practice', room: '402' },
       { day: 4, pair: 2, disciplineId: 'thermal-plants', type: 'practice', room: '135' },
       { day: 5, pair: 1, disciplineId: 'power-supply', type: 'practice', room: '135' },
-      { day: 5, pair: 3, disciplineId: 'english', type: 'practice', room: '402' }
+      { day: 5, pair: 4, streamId: 'stream-english-ee-mt', disciplineId: 'english', type: 'practice', room: '404' },
+      { day: 6, pair: 1, streamId: 'stream-history-all', disciplineId: 'history', type: 'lecture', room: '101' },
+      { day: 6, pair: 2, streamId: 'stream-history-all', disciplineId: 'history', type: 'practice', room: '101' },
+      { day: 6, pair: 3, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'lecture', room: '101' },
+      { day: 6, pair: 4, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'practice', room: '101' }
     ],
     'mt-24': [
       { day: 1, pair: 2, disciplineId: 'materials-science', type: 'lecture', room: '209' },
       { day: 1, pair: 3, disciplineId: 'steel-production', type: 'lecture', room: '201' },
       { day: 2, pair: 1, disciplineId: 'materials-science', type: 'lab', room: '209' },
+      { day: 2, pair: 4, streamId: 'stream-english-ee-mt', disciplineId: 'english', type: 'practice', room: '404' },
       { day: 3, pair: 1, disciplineId: 'metallurgical-tech', type: 'lecture', room: '201' },
       { day: 3, pair: 3, disciplineId: 'industry-economics', type: 'lecture', room: '112' },
       { day: 4, pair: 2, disciplineId: 'steel-production', type: 'practice', room: '201' },
       { day: 5, pair: 1, disciplineId: 'metallurgical-tech', type: 'lab', room: '209' },
-      { day: 5, pair: 2, disciplineId: 'industry-economics', type: 'practice', room: '112' }
+      { day: 5, pair: 2, disciplineId: 'industry-economics', type: 'practice', room: '112' },
+      { day: 5, pair: 4, streamId: 'stream-english-ee-mt', disciplineId: 'english', type: 'practice', room: '404' },
+      { day: 6, pair: 1, streamId: 'stream-history-all', disciplineId: 'history', type: 'lecture', room: '101' },
+      { day: 6, pair: 2, streamId: 'stream-history-all', disciplineId: 'history', type: 'practice', room: '101' },
+      { day: 6, pair: 3, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'lecture', room: '101' },
+      { day: 6, pair: 4, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'practice', room: '101' }
     ],
     'ek-24': [
       { day: 1, pair: 1, disciplineId: 'economics', type: 'lecture', room: '112' },
+      { day: 1, pair: 4, streamId: 'stream-english-pi-ek', disciplineId: 'english', type: 'practice', room: '404' },
       { day: 2, pair: 2, disciplineId: 'accounting', type: 'lecture', room: '404' },
       { day: 3, pair: 1, disciplineId: 'statistics', type: 'lecture', room: '404' },
       { day: 3, pair: 2, disciplineId: 'economics', type: 'practice', room: '112' },
       { day: 4, pair: 1, disciplineId: 'law', type: 'lecture', room: '406' },
       { day: 4, pair: 3, disciplineId: 'accounting', type: 'practice', room: '404' },
+      { day: 4, pair: 4, streamId: 'stream-english-pi-ek', disciplineId: 'english', type: 'practice', room: '404' },
       { day: 5, pair: 2, disciplineId: 'statistics', type: 'practice', room: '404' },
-      { day: 5, pair: 3, disciplineId: 'law', type: 'practice', room: '406' }
+      { day: 5, pair: 3, disciplineId: 'law', type: 'practice', room: '406' },
+      { day: 6, pair: 1, streamId: 'stream-history-all', disciplineId: 'history', type: 'lecture', room: '101' },
+      { day: 6, pair: 2, streamId: 'stream-history-all', disciplineId: 'history', type: 'practice', room: '101' },
+      { day: 6, pair: 3, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'lecture', room: '101' },
+      { day: 6, pair: 4, streamId: 'stream-philosophy-all', disciplineId: 'philosophy', type: 'practice', room: '101' }
     ]
   };
 
@@ -595,6 +653,7 @@
   /* ------------------------------------------------------------------ */
 
   const ROOMS = [
+    { name: '101', capacity: 60 },
     { name: '112', capacity: 30 },
     { name: '128', capacity: 16 },
     { name: '135', capacity: 28 },
@@ -622,8 +681,60 @@
     }
   });
 
+  /* Общие потоки: несколько групп (в том числе разных направлений)
+     занимаются вместе. Остальные дисциплины идут направленными потоками
+     по одной группе. */
+  const SHARED_STREAMS = [
+    {
+      id: 'stream-english-pi-ek',
+      disciplineId: 'english',
+      teacherId: 'eliseeva',
+      groups: ['pi-24', 'ek-24']
+    },
+    {
+      id: 'stream-english-ee-mt',
+      disciplineId: 'english',
+      teacherId: 'nechetov',
+      groups: ['ee-24', 'mt-24']
+    },
+    {
+      id: 'stream-history-all',
+      disciplineId: 'history',
+      teacherId: 'musafirov',
+      groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24']
+    },
+    {
+      id: 'stream-philosophy-all',
+      disciplineId: 'philosophy',
+      teacherId: 'zenchenko',
+      groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24']
+    }
+  ];
+
+  function streamDefaultName(discipline, groupIds) {
+    const codes = groupIds.map(function (groupId) {
+      const group = GROUPS.find(function (item) { return item.id === groupId; });
+      return group ? group.code : groupId;
+    }).sort(function (a, b) { return a.localeCompare(b, 'ru'); });
+    return discipline.shortName + ' — ' + codes.join(', ');
+  }
+
   const STREAMS = [];
+  SHARED_STREAMS.forEach(function (definition) {
+    const discipline = DISCIPLINES.find(function (item) { return item.id === definition.disciplineId; });
+    if (!discipline) return;
+    STREAMS.push({
+      id: definition.id,
+      name: streamDefaultName(discipline, definition.groups),
+      disciplineId: definition.disciplineId,
+      teacherId: definition.teacherId,
+      groups: definition.groups.slice()
+    });
+  });
+
   DISCIPLINES.forEach(function (discipline) {
+    const hasShared = SHARED_STREAMS.some(function (item) { return item.disciplineId === discipline.id; });
+    if (hasShared) return;
     (discipline.groups || []).forEach(function (groupId) {
       const group = GROUPS.find(function (item) { return item.id === groupId; });
       const groupCode = group ? group.code : groupId;
@@ -639,6 +750,7 @@
 
   Object.keys(SCHEDULE).forEach(function (groupId) {
     SCHEDULE[groupId].forEach(function (slot) {
+      if (slot.streamId) return;
       const stream = STREAMS.find(function (item) {
         return item.disciplineId === slot.disciplineId && item.groups.indexOf(groupId) !== -1;
       });

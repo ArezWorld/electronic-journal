@@ -571,6 +571,75 @@ export function createRepository(db, rootDir) {
     return { ...row, groups };
   }
 
+  function defaultStreamName(discipline, groupIds) {
+    const codes = groupIds
+      .map((groupId) => db.prepare('SELECT code FROM groups WHERE id = ?').get(groupId)?.code || groupId)
+      .sort((a, b) => a.localeCompare(b, 'ru'));
+    return `${discipline.short_name || discipline.name} — ${codes.join(', ')}`;
+  }
+
+  function getDisciplineRow(disciplineId) {
+    return db
+      .prepare('SELECT id, name, short_name FROM disciplines WHERE id = ?')
+      .get(disciplineId);
+  }
+
+  function getStreamDefaultName(stream) {
+    const discipline = getDisciplineRow(stream.disciplineId);
+    if (!discipline || !stream.groups.length) return '';
+    return defaultStreamName(discipline, stream.groups);
+  }
+
+  function collectAutoStreamNames(streamIds) {
+    const result = new Map();
+    for (const streamId of streamIds) {
+      const stream = getStream(streamId);
+      if (!stream) continue;
+      result.set(streamId, {
+        name: stream.name,
+        defaultName: getStreamDefaultName(stream),
+      });
+    }
+    return result;
+  }
+
+  function refreshAutoStreamNames(oldAuto) {
+    for (const [streamId, info] of oldAuto.entries()) {
+      if (info.name !== info.defaultName) continue;
+      const stream = getStream(streamId);
+      if (!stream || !stream.groups.length) continue;
+      const nextName = getStreamDefaultName(stream);
+      if (nextName && nextName !== stream.name) {
+        db.prepare('UPDATE streams SET name = ? WHERE id = ?').run(nextName, streamId);
+      }
+    }
+  }
+
+  /* Чинит старые авто-названия потоков после изменения состава групп:
+     "Дисциплина — МТ-24, ПИ-24, ЭК-24, ЭЭ-24" при фактических группах МТ-24, ПИ-24. */
+  function repairStaleStreamNames() {
+    const rows = db
+      .prepare(
+        `SELECT s.id, s.name, s.discipline_id AS disciplineId,
+                d.short_name, d.name AS disciplineName
+         FROM streams s
+         JOIN disciplines d ON d.id = s.discipline_id`
+      )
+      .all();
+    for (const row of rows) {
+      const stream = getStream(row.id);
+      if (!stream || !stream.groups.length) continue;
+      const prefix = `${row.short_name || row.disciplineName} — `;
+      if (!row.name.startsWith(prefix)) continue;
+      const tokens = row.name.slice(prefix.length).split(',').map((part) => part.trim()).filter(Boolean);
+      if (!tokens.length || !tokens.every((token) => /^[А-ЯЁA-Z]{1,4}-\d{1,4}$/.test(token))) continue;
+      const nextName = defaultStreamName({ short_name: row.short_name, name: row.disciplineName }, stream.groups);
+      if (nextName !== row.name) {
+        db.prepare('UPDATE streams SET name = ? WHERE id = ?').run(nextName, row.id);
+      }
+    }
+  }
+
   function getDisciplineTeacherIds(disciplineId) {
     return db
       .prepare('SELECT teacher_id FROM discipline_teachers WHERE discipline_id = ?')
@@ -816,7 +885,7 @@ export function createRepository(db, rootDir) {
 
     db.prepare('INSERT OR IGNORE INTO discipline_groups (discipline_id, group_id) VALUES (?, ?)').run(disciplineId, groupId);
     const id = `stream-${disciplineId}-${groupId}-${teacherId}`;
-    const name = `${discipline.short_name || discipline.name} — ${group.code} (${db.prepare('SELECT name FROM teachers WHERE id = ?').get(teacherId)?.name || teacherId})`;
+    const name = defaultStreamName(discipline, [groupId]);
     db.prepare('INSERT INTO streams (id, name, discipline_id, teacher_id) VALUES (?, ?, ?, ?)').run(
       id,
       name,
@@ -1125,9 +1194,19 @@ export function createRepository(db, rootDir) {
     if (total <= 1) throw new ApiError(409, 'Нельзя удалить единственную группу.', 'CONFLICT');
     const existing = db.prepare('SELECT id FROM groups WHERE id = ?').get(id);
     if (!existing) throw new ApiError(404, 'Группа не найдена.', 'NOT_FOUND');
+    const affectedStreamIds = db
+      .prepare(
+        `SELECT DISTINCT s.id FROM streams s
+         JOIN stream_groups sg ON sg.stream_id = s.id
+         WHERE sg.group_id = ?`
+      )
+      .all(id)
+      .map((row) => row.id);
+    const oldAutoNames = collectAutoStreamNames(affectedStreamIds);
     withTransaction(db, () => {
       db.prepare('DELETE FROM groups WHERE id = ?').run(id);
       db.prepare('DELETE FROM streams WHERE id NOT IN (SELECT DISTINCT stream_id FROM stream_groups)').run();
+      refreshAutoStreamNames(oldAutoNames);
     });
     return { deleted: true, id };
   }
@@ -1279,6 +1358,10 @@ export function createRepository(db, rootDir) {
     const removedGroups = prevGroups.filter((gid) => !groups.includes(gid));
     const addedGroups = groups.filter((gid) => !prevGroups.includes(gid));
 
+    const oldAutoNames = collectAutoStreamNames(
+      db.prepare('SELECT id FROM streams WHERE discipline_id = ?').all(id).map((row) => row.id)
+    );
+
     const streamsOfDisc = db
       .prepare('SELECT id, teacher_id AS teacherId FROM streams WHERE discipline_id = ?')
       .all(id);
@@ -1331,6 +1414,7 @@ export function createRepository(db, rootDir) {
         }
       }
       ensureDefaultStreamsForDiscipline(id, shortName, teacherIds[0], addedGroups);
+      refreshAutoStreamNames(oldAutoNames);
     });
 
     return { id, name, shortName, teacherId: teacherIds[0], teacherIds, departmentId, groups, color, control, topics };
@@ -1378,8 +1462,7 @@ export function createRepository(db, rootDir) {
     if (!discipline) throw new ApiError(400, 'Выбранная дисциплина не найдена.');
     const teacherId = validateStreamTeacher(disciplineId, payload.teacherId);
     const groups = validateStreamGroups(payload.groups);
-    const groupRows = groups.map((gid) => db.prepare('SELECT id, code FROM groups WHERE id = ?').get(gid));
-    const defaultName = `${discipline.short_name || discipline.name} — ${groupRows.map((g) => g.code).join(', ')}`;
+    const defaultName = defaultStreamName(discipline, groups);
     const name = cleanString(payload.name, 160) || defaultName;
     const id = makeStreamId(`${disciplineId}-${groups.join('-')}`);
 
@@ -1414,7 +1497,13 @@ export function createRepository(db, rootDir) {
       ? validateStreamTeacher(disciplineId, payload.teacherId)
       : validateStreamTeacher(disciplineId, existing.teacherId);
     const groups = payload.groups !== undefined ? validateStreamGroups(payload.groups) : existing.groups;
-    const name = cleanString(payload.name, 160) || existing.name;
+
+    const oldDiscipline = getDisciplineRow(existing.disciplineId);
+    const oldDefaultName = oldDiscipline ? defaultStreamName(oldDiscipline, existing.groups) : '';
+    const newDefaultName = defaultStreamName(discipline, groups);
+    let name = cleanString(payload.name, 160);
+    if (!name) name = newDefaultName;
+    else if (name === existing.name && existing.name === oldDefaultName) name = newDefaultName;
 
     const lessonCount = db.prepare('SELECT COUNT(*) AS cnt FROM lessons WHERE stream_id = ?').get(id).cnt;
     if (lessonCount > 0 && (disciplineId !== existing.disciplineId || teacherId !== existing.teacherId)) {
@@ -1879,6 +1968,8 @@ export function createRepository(db, rootDir) {
 
     return getBootstrapSnapshot();
   }
+
+  repairStaleStreamNames();
 
   return {
     getDataSnapshot,

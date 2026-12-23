@@ -385,6 +385,17 @@
       result.teacherId = route.b && (route.b === 'all' || J.getTeacher(route.b)) ? route.b : 'all';
     } else if (result.page === 'analytics') {
       result.groupId = route.a === 'all' || J.getGroup(route.a) ? (route.a || 'all') : 'all';
+      const discipline = J.getDiscipline(route.b);
+      const groupAllowed = result.groupId === 'all'
+        ? Boolean(discipline)
+        : Boolean(discipline && J.getDisciplinesForGroup(result.groupId).indexOf(discipline) !== -1);
+      result.disciplineId = discipline && groupAllowed ? discipline.id : 'all';
+      if (result.disciplineId !== 'all') {
+        const teacherIds = J.getDisciplineTeacherIds(J.getDiscipline(result.disciplineId));
+        result.teacherId = route.c && teacherIds.indexOf(route.c) !== -1 ? route.c : 'all';
+      } else {
+        result.teacherId = route.c && J.getTeacher(route.c) ? route.c : 'all';
+      }
     } else if (result.page === 'directory') {
       result.tab = route.a === 'groups' ? 'groups' : 'teachers';
     } else if (result.page === 'admin') {
@@ -909,15 +920,19 @@
 
   function renderAnalyticsHtml() {
     const groupId = ui.route.groupId;
+    const disciplineId = ui.route.disciplineId || 'all';
+    const teacherId = ui.route.teacherId || 'all';
     const group = groupId === 'all' ? null : J.getGroup(groupId);
-    const summary = J.getScopeSummary(state, groupId);
+    const discipline = disciplineId !== 'all' ? J.getDiscipline(disciplineId) : null;
+    const teacher = teacherId !== 'all' ? J.getTeacher(teacherId) : null;
+    const summary = J.getScopeSummary(state, groupId, disciplineId, teacherId);
     const hasChart = typeof window.Chart !== 'undefined';
 
     const severity = { critical: 0, risk: 1, ok: 2 };
     const groupOrder = {};
     DATA.GROUPS.forEach(function (item, index) { groupOrder[item.id] = index; });
 
-    const allRows = J.getStudentAnalytics(state, groupId).slice().sort(function (a, b) {
+    const allRows = J.getStudentAnalytics(state, groupId, disciplineId, teacherId).slice().sort(function (a, b) {
       return (
         severity[a.risk] - severity[b.risk] ||
         groupOrder[a.group.id] - groupOrder[b.group.id] ||
@@ -931,13 +946,41 @@
         return '<option value="' + item.id + '"' + (item.id === groupId ? ' selected' : '') + '>' + item.code + ' · ' + esc(item.programName) + '</option>';
       }).join('');
 
-    const disciplineCount = group ? J.getDisciplinesForGroup(group.id).length : DATA.DISCIPLINES.length;
+    const allowedDisciplines = group
+      ? J.getDisciplinesForGroup(group.id)
+      : DATA.DISCIPLINES.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'ru'); });
+    const disciplineOptions = '<option value="all"' + (disciplineId === 'all' ? ' selected' : '') + '>Все дисциплины</option>' +
+      allowedDisciplines.map(function (item) {
+        return '<option value="' + item.id + '"' + (item.id === disciplineId ? ' selected' : '') + '>' + esc(item.name) + '</option>';
+      }).join('');
+
+    const allowedTeachers = discipline
+      ? J.getDisciplineTeachers(discipline)
+      : DATA.TEACHERS.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'ru'); });
+    const teacherOptions = '<option value="all"' + (teacherId === 'all' ? ' selected' : '') + '>Все преподаватели</option>' +
+      allowedTeachers.map(function (item) {
+        return '<option value="' + item.id + '"' + (item.id === teacherId ? ' selected' : '') + '>' + esc(item.name) + '</option>';
+      }).join('');
+
+    const disciplineCount = discipline
+      ? 1
+      : (group ? J.getDisciplinesForGroup(group.id).length : DATA.DISCIPLINES.length);
 
     const reportHead =
       '<div class="report-head">' +
-        '<div class="field field--group">' +
-          '<label class="field__label" for="analyticsGroup">Группа</label>' +
-          '<div class="select-wrap"><select class="input" id="analyticsGroup">' + groupOptions + '</select></div>' +
+        '<div class="report-filters">' +
+          '<div class="field field--group">' +
+            '<label class="field__label" for="analyticsGroup">Группа</label>' +
+            '<div class="select-wrap"><select class="input" id="analyticsGroup">' + groupOptions + '</select></div>' +
+          '</div>' +
+          '<div class="field field--disc">' +
+            '<label class="field__label" for="analyticsDiscipline">Дисциплина</label>' +
+            '<div class="select-wrap"><select class="input" id="analyticsDiscipline">' + disciplineOptions + '</select></div>' +
+          '</div>' +
+          '<div class="field field--teacher">' +
+            '<label class="field__label" for="analyticsTeacher">Преподаватель</label>' +
+            '<div class="select-wrap"><select class="input" id="analyticsTeacher">' + teacherOptions + '</select></div>' +
+          '</div>' +
         '</div>' +
         '<dl class="report-summary">' +
           '<div><dt>Средний балл</dt><dd>' + avgText(summary.avgGrade) + '</dd></div>' +
@@ -983,10 +1026,15 @@
       );
     }).join('');
 
+    const chartScopeParts = [];
+    if (discipline) chartScopeParts.push('дисциплина «' + discipline.name + '»');
+    if (teacher) chartScopeParts.push('преподаватель ' + shortPersonName(teacher.name));
+    const chartTitle = 'Средний балл по группам' + (chartScopeParts.length ? ' · ' + chartScopeParts.join(' · ') : '');
+
     const overviewHtml =
       '<div class="report-overview">' +
         '<div class="report-chart">' +
-          '<div class="report-section-title">Средний балл по группам</div>' +
+          '<div class="report-section-title">' + esc(chartTitle) + '</div>' +
           chartHtml +
         '</div>' +
         '<div class="report-side">' +
@@ -1027,10 +1075,11 @@
           '</table>' +
         '</div>';
     } else {
+      const filtersApplied = disciplineId !== 'all' || teacherId !== 'all';
       tableHtml =
         '<div class="empty">' +
-          '<p class="empty__title">' + (ui.analyticsOnlyRisk ? 'В зоне риска никого нет' : 'Студентов пока нет') + '</p>' +
-          '<p class="empty__text">' + (ui.analyticsOnlyRisk ? 'У всех студентов достаточная посещаемость и средний балл не ниже 3,5.' : 'Добавьте студентов и занятия, чтобы увидеть ведомость.') + '</p>' +
+          '<p class="empty__title">' + (ui.analyticsOnlyRisk ? 'В зоне риска никого нет' : (filtersApplied ? 'Нет данных по выбранным фильтрам' : 'Студентов пока нет')) + '</p>' +
+          '<p class="empty__text">' + (ui.analyticsOnlyRisk ? 'У всех студентов достаточная посещаемость и средний балл не ниже 3,5.' : (filtersApplied ? 'Измените группу, дисциплину или преподавателя.' : 'Добавьте студентов и занятия, чтобы увидеть ведомость.')) + '</p>' +
         '</div>';
     }
 
@@ -1048,9 +1097,12 @@
         tableHtml +
       '</section>';
 
-    const scopeNote = group ? 'Группа ' + group.code : 'Все группы';
+    const scopeParts = [group ? 'Группа ' + group.code : 'Все группы'];
+    if (discipline) scopeParts.push('дисциплина «' + discipline.name + '»');
+    if (teacher) scopeParts.push('преподаватель ' + shortPersonName(teacher.name));
+    const scopeNote = scopeParts.join(' · ');
     return (
-      pageHeadHtml('Итоги', 'Сводная ведомость', 'Успеваемость и посещаемость студентов по всем дисциплинам. В начале списка — те, кому нужно внимание.', '') +
+      pageHeadHtml('Итоги', 'Сводная ведомость', 'Успеваемость и посещаемость студентов. Фильтры ниже позволяют смотреть те же данные, что и в журнале.', '') +
       '<p class="page-note">' + esc(scopeNote) + ' · ' + disciplineCount + ' ' + J.plural(disciplineCount, 'дисциплина', 'дисциплины', 'дисциплин') + '</p>' +
       reportSheet +
       pageFooterHtml()
@@ -1071,7 +1123,12 @@
     Chart.defaults.font.size = 11.5;
     Chart.defaults.color = '#566275';
 
-    const summary = J.getScopeSummary(state, ui.route.groupId);
+    const summary = J.getScopeSummary(
+      state,
+      ui.route.groupId,
+      ui.route.disciplineId || 'all',
+      ui.route.teacherId || 'all'
+    );
     const groupsCanvas = document.getElementById('groupsChart');
     if (!groupsCanvas) return;
 
@@ -1157,13 +1214,59 @@
     chartInstances.push(chart);
   }
 
+  function analyticsHash(groupId, disciplineId, teacherId) {
+    return '#analytics/' + (groupId || 'all') + '/' + (disciplineId || 'all') + '/' + (teacherId || 'all');
+  }
+
+  function navigateAnalytics(groupId, disciplineId, teacherId) {
+    const nextHash = analyticsHash(groupId, disciplineId, teacherId);
+    if (location.hash === nextHash) handleRouteChange();
+    else location.hash = nextHash;
+  }
+
   function bindAnalyticsEvents() {
     const groupSelect = document.getElementById('analyticsGroup');
+    const disciplineSelect = document.getElementById('analyticsDiscipline');
+    const teacherSelect = document.getElementById('analyticsTeacher');
+
+    function validTeacherForDiscipline(disciplineId, teacherId) {
+      if (!teacherId || teacherId === 'all') return 'all';
+      if (disciplineId === 'all') return J.getTeacher(teacherId) ? teacherId : 'all';
+      return J.getDisciplineTeacherIds(J.getDiscipline(disciplineId)).indexOf(teacherId) !== -1 ? teacherId : 'all';
+    }
+
     if (groupSelect) {
       groupSelect.addEventListener('change', function () {
-        const nextHash = '#analytics/' + groupSelect.value;
-        if (location.hash === nextHash) handleRouteChange();
-        else location.hash = nextHash;
+        const nextGroupId = groupSelect.value;
+        const allowedDisciplines = nextGroupId === 'all'
+          ? DATA.DISCIPLINES
+          : J.getDisciplinesForGroup(nextGroupId);
+        let nextDisciplineId = disciplineSelect ? disciplineSelect.value : (ui.route.disciplineId || 'all');
+        if (nextDisciplineId !== 'all' && !allowedDisciplines.some(function (d) { return d.id === nextDisciplineId; })) {
+          nextDisciplineId = 'all';
+        }
+        let nextTeacherId = teacherSelect ? teacherSelect.value : (ui.route.teacherId || 'all');
+        nextTeacherId = validTeacherForDiscipline(nextDisciplineId, nextTeacherId);
+        navigateAnalytics(nextGroupId, nextDisciplineId, nextTeacherId);
+      });
+    }
+
+    if (disciplineSelect) {
+      disciplineSelect.addEventListener('change', function () {
+        const nextDisciplineId = disciplineSelect.value;
+        let nextTeacherId = teacherSelect ? teacherSelect.value : (ui.route.teacherId || 'all');
+        nextTeacherId = validTeacherForDiscipline(nextDisciplineId, nextTeacherId);
+        navigateAnalytics(groupSelect ? groupSelect.value : ui.route.groupId, nextDisciplineId, nextTeacherId);
+      });
+    }
+
+    if (teacherSelect) {
+      teacherSelect.addEventListener('change', function () {
+        navigateAnalytics(
+          groupSelect ? groupSelect.value : ui.route.groupId,
+          disciplineSelect ? disciplineSelect.value : (ui.route.disciplineId || 'all'),
+          teacherSelect.value
+        );
       });
     }
 
@@ -1972,7 +2075,11 @@
   function exportCsv() {
     const group = J.getGroup(ui.route.groupId);
     const discipline = J.getDiscipline(ui.route.disciplineId);
-    const lessons = J.getLessonsFor(group.id, discipline.id, state);
+    const teacherIds = J.getDisciplineTeacherIds(discipline);
+    const selectedTeacherId = teacherIds.indexOf(ui.route.teacherId) !== -1 ? ui.route.teacherId : 'all';
+    const lessons = J.getLessonsFor(group.id, discipline.id, state).filter(function (lesson) {
+      return selectedTeacherId === 'all' || lesson.teacherId === selectedTeacherId;
+    });
     if (!lessons.length) {
       showToast('В журнале нет занятий для экспорта', 'warn');
       return;
@@ -2006,7 +2113,8 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'journal_' + group.code + '_' + slugify(discipline.shortName) + '.csv';
+    const teacherSuffix = selectedTeacherId === 'all' ? '' : '_' + slugify((J.getTeacher(selectedTeacherId) || {}).name || selectedTeacherId);
+    link.download = 'journal_' + group.code + '_' + slugify(discipline.shortName) + teacherSuffix + '.csv';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2571,6 +2679,31 @@
     }
   }
 
+  function streamAutoName(discipline, groupIds) {
+    if (!discipline) return '';
+    const codes = groupIds.map(function (id) {
+      const group = J.getGroup(id);
+      return group ? group.code : id;
+    }).sort(function (a, b) { return a.localeCompare(b, 'ru'); });
+    return (discipline.shortName || discipline.name) + ' — ' + codes.join(', ');
+  }
+
+  function getSelectedStreamGroupIds() {
+    return DATA.GROUPS.map(function (g) { return g.id; }).filter(function (id) {
+      return adminFieldChecked('af-stream-group-' + id);
+    });
+  }
+
+  function refreshAdminStreamNameField() {
+    if (!adminModalState || adminModalState.type !== 'stream' || adminModalState.streamNameTouched) return;
+    const input = document.getElementById('af-stream-name');
+    if (!input) return;
+    const discipline = J.getDiscipline(adminFieldValue('af-stream-disc'));
+    const groupIds = getSelectedStreamGroupIds();
+    if (!discipline || !groupIds.length) return;
+    input.value = streamAutoName(discipline, groupIds);
+  }
+
   function refreshAdminStreamTeacherSelect(preferredTeacherId) {
     if (!adminModalState || adminModalState.type !== 'stream') return;
     const select = document.getElementById('af-stream-teacher');
@@ -2611,14 +2744,19 @@
       if (id === 'af-stream-disc') {
         refreshAdminStreamTeacherSelect();
         updateAdminStreamHint();
+        refreshAdminStreamNameField();
       } else if (id.indexOf('af-stream-group-') === 0) {
         updateAdminStreamHint();
+        refreshAdminStreamNameField();
       }
     }
   }
 
-  function handleAdminFormInput() {
-    // Динамические подсказки обновляются на событие change.
+  function handleAdminFormInput(event) {
+    if (adminModalState && adminModalState.type === 'stream' &&
+        event && event.target && event.target.id === 'af-stream-name') {
+      adminModalState.streamNameTouched = event.target.value.trim() !== '';
+    }
   }
 
   function openAdminModal(type, mode, payload, trigger) {
@@ -2706,6 +2844,8 @@
         ? existing.teacherId
         : teachers[0].id;
       const selectedGroups = existing ? existing.groups.slice() : [DATA.GROUPS[0].id];
+      const oldAutoName = existing ? streamAutoName(discipline, existing.groups) : '';
+      ctx.streamNameTouched = Boolean(existing && existing.name !== oldAutoName);
       eyebrow = 'Потоки';
       title = existing ? 'Изменить поток' : 'Добавить поток';
       sub = 'Несколько групп на одной паре у одного преподавателя';
@@ -2843,7 +2983,10 @@
     resetAdminDeleteButton();
 
     if (type === 'schedule') refreshAdminSchedulePairOptions(ctx.preferredPair);
-    else if (type === 'stream') updateAdminStreamHint();
+    else if (type === 'stream') {
+      updateAdminStreamHint();
+      refreshAdminStreamNameField();
+    }
 
     openModal('adminModal', trigger);
   }

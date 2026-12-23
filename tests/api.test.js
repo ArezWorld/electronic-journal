@@ -283,7 +283,7 @@ describe('Electronic Journal REST API & SQLite backend', () => {
         shortName: english.shortName,
         teacherIds: ['eliseeva', 'nechetov'],
         departmentId: english.departmentId,
-        groups: ['pi-24', 'ee-24'],
+        groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24'],
         color: english.color,
         control: english.control,
         topics: english.topics,
@@ -467,7 +467,7 @@ describe('Electronic Journal REST API & SQLite backend', () => {
         shortName: english.shortName,
         teacherIds: ['eliseeva', 'nechetov'],
         departmentId: english.departmentId,
-        groups: ['pi-24', 'ee-24'],
+        groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24'],
         color: english.color,
         control: english.control,
         topics: english.topics,
@@ -476,29 +476,85 @@ describe('Electronic Journal REST API & SQLite backend', () => {
   });
 
   test('adding a student respects room capacity of existing streams', async () => {
-    // В ПИ-24 12 студентов, поток английского языка стоит в аудитории 402 (14 мест).
-    const first = await api('/api/admin/groups/pi-24/students', {
-      method: 'POST',
-      cookie: adminCookie,
-      body: { name: 'Тестовый Студент Первый' },
-    });
-    const second = await api('/api/admin/groups/pi-24/students', {
-      method: 'POST',
-      cookie: adminCookie,
-      body: { name: 'Тестовый Студент Второй' },
-    });
-    assert.equal(first.status, 201);
-    assert.equal(second.status, 201);
+    // ПИ-24 + ЭК-24 изучают английский в общем потоке: 22 студента, аудитория 404 — 25 мест.
+    const created = [];
+    for (let i = 1; i <= 3; i++) {
+      const res = await api('/api/admin/groups/pi-24/students', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { name: `Тестовый Студент ${i}` },
+      });
+      assert.equal(res.status, 201);
+      created.push(res.data.student.id);
+    }
 
     const overflow = await api('/api/admin/groups/pi-24/students', {
       method: 'POST',
       cookie: adminCookie,
-      body: { name: 'Тестовый Студент Третий' },
+      body: { name: 'Тестовый Студент Лишний' },
     });
     assert.equal(overflow.status, 409);
 
-    await api(`/api/admin/students/${first.data.student.id}`, { method: 'DELETE', cookie: adminCookie });
-    await api(`/api/admin/students/${second.data.student.id}`, { method: 'DELETE', cookie: adminCookie });
+    for (const id of created) {
+      await api(`/api/admin/students/${id}`, { method: 'DELETE', cookie: adminCookie });
+    }
+  });
+
+  test('stream auto name follows groups and keeps custom names', async () => {
+    const created = await api('/api/admin/streams', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        disciplineId: 'english',
+        teacherId: 'eliseeva',
+        groups: ['pi-24', 'ee-24', 'mt-24', 'ek-24'],
+      },
+    });
+    assert.equal(created.status, 201);
+    const streamId = created.data.stream.id;
+    assert.equal(created.data.stream.name, 'Иностранный язык — МТ-24, ПИ-24, ЭК-24, ЭЭ-24');
+
+    const narrowed = await api(`/api/admin/streams/${streamId}`, {
+      method: 'PUT',
+      cookie: adminCookie,
+      body: {
+        disciplineId: 'english',
+        teacherId: 'eliseeva',
+        groups: ['pi-24', 'ee-24'],
+        name: created.data.stream.name,
+      },
+    });
+    assert.equal(narrowed.status, 200);
+    assert.equal(narrowed.data.stream.name, 'Иностранный язык — ПИ-24, ЭЭ-24');
+
+    const custom = await api(`/api/admin/streams/${streamId}`, {
+      method: 'PUT',
+      cookie: adminCookie,
+      body: {
+        disciplineId: 'english',
+        teacherId: 'eliseeva',
+        groups: ['pi-24'],
+        name: 'Мой поток',
+      },
+    });
+    assert.equal(custom.status, 200);
+    assert.equal(custom.data.stream.name, 'Мой поток');
+
+    const customKept = await api(`/api/admin/streams/${streamId}`, {
+      method: 'PUT',
+      cookie: adminCookie,
+      body: {
+        disciplineId: 'english',
+        teacherId: 'eliseeva',
+        groups: ['pi-24', 'ee-24'],
+        name: 'Мой поток',
+      },
+    });
+    assert.equal(customKept.status, 200);
+    assert.equal(customKept.data.stream.name, 'Мой поток');
+
+    const del = await api(`/api/admin/streams/${streamId}`, { method: 'DELETE', cookie: adminCookie });
+    assert.equal(del.status, 200);
   });
 
   test('backup and restore round-trip works inside SQLite transaction', async () => {
