@@ -148,6 +148,28 @@
       return request('/api/admin/disciplines/' + enc(id), { method: 'DELETE' });
     },
 
+    /* Админ: потоки */
+    createStream: function (payload) {
+      return request('/api/admin/streams', { method: 'POST', body: payload });
+    },
+    updateStream: function (id, payload) {
+      return request('/api/admin/streams/' + enc(id), { method: 'PUT', body: payload });
+    },
+    deleteStream: function (id) {
+      return request('/api/admin/streams/' + enc(id), { method: 'DELETE' });
+    },
+
+    /* Админ: аудитории */
+    createRoom: function (payload) {
+      return request('/api/admin/rooms', { method: 'POST', body: payload });
+    },
+    updateRoom: function (name, payload) {
+      return request('/api/admin/rooms/' + enc(name), { method: 'PUT', body: payload });
+    },
+    deleteRoom: function (name) {
+      return request('/api/admin/rooms/' + enc(name), { method: 'DELETE' });
+    },
+
     /* Админ: расписание и звонки */
     createScheduleSlot: function (payload) {
       return request('/api/admin/schedule', { method: 'POST', body: payload });

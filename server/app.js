@@ -172,6 +172,34 @@ export function createApp({ db, config }) {
     res.json(repo.deleteDiscipline(req.params.id));
   });
 
+  /* --- Admin: Streams --- */
+
+  app.post('/api/admin/streams', adminGuard, (req, res) => {
+    res.status(201).json({ stream: repo.createStream(req.body || {}) });
+  });
+
+  app.put('/api/admin/streams/:id', adminGuard, (req, res) => {
+    res.json({ stream: repo.updateStream(req.params.id, req.body || {}) });
+  });
+
+  app.delete('/api/admin/streams/:id', adminGuard, (req, res) => {
+    res.json(repo.deleteStream(req.params.id));
+  });
+
+  /* --- Admin: Rooms --- */
+
+  app.post('/api/admin/rooms', adminGuard, (req, res) => {
+    res.status(201).json({ room: repo.createRoom(req.body || {}) });
+  });
+
+  app.put('/api/admin/rooms/:name', adminGuard, (req, res) => {
+    res.json({ room: repo.updateRoom(req.params.name, req.body || {}) });
+  });
+
+  app.delete('/api/admin/rooms/:name', adminGuard, (req, res) => {
+    res.json(repo.deleteRoom(req.params.name));
+  });
+
   /* --- Admin: Schedule & Bells --- */
 
   app.post('/api/admin/schedule', adminGuard, (req, res) => {

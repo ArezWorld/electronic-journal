@@ -3,6 +3,20 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { ROOT_DIR } from './config.js';
 
+const FALLBACK_ROOMS = [
+  { name: '112', capacity: 30 },
+  { name: '128', capacity: 16 },
+  { name: '135', capacity: 28 },
+  { name: '201', capacity: 30 },
+  { name: '209', capacity: 16 },
+  { name: '214', capacity: 36 },
+  { name: '305', capacity: 16 },
+  { name: '309', capacity: 40 },
+  { name: '402', capacity: 14 },
+  { name: '404', capacity: 25 },
+  { name: '406', capacity: 25 }
+];
+
 function startOfDay(date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
@@ -107,28 +121,186 @@ export function loadBaseSeedData(rootDir = ROOT_DIR) {
   if (!sandbox.window.JOURNAL_DATA) {
     throw new Error('Не удалось загрузить справочные данные из js/data.js');
   }
-  return structuredClone(sandbox.window.JOURNAL_DATA);
+  return normalizeSnapshotData(structuredClone(sandbox.window.JOURNAL_DATA));
 }
 
-export function createSeedJournalState(data, now = new Date()) {
+/*
+ * Приводит снимок справочников к актуальному формату:
+ *  • у дисциплин всегда есть teacherIds (несколько преподавателей);
+ *  • есть список аудиторий с вместимостью;
+ *  • есть потоки (streams) и у пар расписания проставлен streamId.
+ * Нужно и для сида, и для восстановления старых резервных копий.
+ */
+export function normalizeSnapshotData(input) {
+  const data = structuredClone(input || {});
+
+  data.DEPARTMENTS = Array.isArray(data.DEPARTMENTS) ? data.DEPARTMENTS : [];
+  data.TEACHERS = Array.isArray(data.TEACHERS) ? data.TEACHERS : [];
+  data.GROUPS = Array.isArray(data.GROUPS) ? data.GROUPS : [];
+  data.GROUPS.forEach((group) => {
+    group.students = Array.isArray(group.students) ? group.students : [];
+  });
+  data.DISCIPLINES = Array.isArray(data.DISCIPLINES) ? data.DISCIPLINES : [];
+  data.BELLS = Array.isArray(data.BELLS) ? data.BELLS : [];
+  data.SCHEDULE = data.SCHEDULE && typeof data.SCHEDULE === 'object' ? data.SCHEDULE : {};
+
+  if (!Array.isArray(data.ROOMS) || !data.ROOMS.length) {
+    data.ROOMS = FALLBACK_ROOMS.map((room) => ({ ...room }));
+  } else {
+    data.ROOMS = data.ROOMS
+      .map((room) => ({
+        name: String(room.name || '').trim(),
+        capacity: Math.round(Number(room.capacity))
+      }))
+      .filter((room) => room.name && Number.isFinite(room.capacity) && room.capacity > 0);
+  }
+  for (const room of FALLBACK_ROOMS) {
+    if (!data.ROOMS.some((item) => item.name === room.name)) data.ROOMS.push({ ...room });
+  }
+
+  const teacherIdsSet = new Set(data.TEACHERS.map((t) => t.id));
+  const groupIdsSet = new Set(data.GROUPS.map((g) => g.id));
+  data.DISCIPLINES.forEach((discipline) => {
+    let teacherIds = Array.isArray(discipline.teacherIds) ? discipline.teacherIds.slice() : [];
+    if (!teacherIds.length && discipline.teacherId) teacherIds = [discipline.teacherId];
+    teacherIds = teacherIds.filter((id) => teacherIdsSet.has(id));
+    if (!teacherIds.length && discipline.teacherId) teacherIds = [discipline.teacherId];
+    discipline.teacherIds = [...new Set(teacherIds)];
+    if (!discipline.teacherId || discipline.teacherIds.indexOf(discipline.teacherId) === -1) {
+      discipline.teacherId = discipline.teacherIds[0] || '';
+    }
+    discipline.groups = [...new Set((discipline.groups || []).filter((id) => groupIdsSet.has(id)))];
+  });
+
+  if (!Array.isArray(data.STREAMS)) data.STREAMS = [];
+  if (!data.STREAMS.length) {
+    data.STREAMS = [];
+    const disciplineById = new Map(data.DISCIPLINES.map((d) => [d.id, d]));
+    const groupById = new Map(data.GROUPS.map((g) => [g.id, g]));
+    for (const discipline of data.DISCIPLINES) {
+      for (const groupId of discipline.groups || []) {
+        const group = groupById.get(groupId);
+        data.STREAMS.push({
+          id: `stream-${discipline.id}-${groupId}`,
+          name: `${discipline.shortName || discipline.name} — ${group ? group.code : groupId}`,
+          disciplineId: discipline.id,
+          teacherId: discipline.teacherId,
+          groups: [groupId]
+        });
+      }
+    }
+  } else {
+    const validGroupIds = groupIdsSet;
+    const validTeacherIds = teacherIdsSet;
+    const disciplineById = new Map(data.DISCIPLINES.map((d) => [d.id, d]));
+    data.STREAMS = data.STREAMS
+      .map((stream) => {
+        const discipline = disciplineById.get(stream.disciplineId);
+        if (!discipline) return null;
+        const groups = [...new Set((stream.groups || []).filter((id) => validGroupIds.has(id)))];
+        if (!groups.length) return null;
+        let teacherId = stream.teacherId;
+        if (!validTeacherIds.has(teacherId) || discipline.teacherIds.indexOf(teacherId) === -1) {
+          teacherId = discipline.teacherIds[0] || discipline.teacherId;
+        }
+        return {
+          id: stream.id || `stream-${stream.disciplineId}-${groups.join('-')}`,
+          name: stream.name || `${discipline.shortName || discipline.name} — ${groups.join(', ')}`,
+          disciplineId: stream.disciplineId,
+          teacherId,
+          groups
+        };
+      })
+      .filter(Boolean);
+    // Добавим недостающие потоки для дисциплин/групп, если старая резервная копия их не содержала.
+    for (const discipline of data.DISCIPLINES) {
+      for (const groupId of discipline.groups || []) {
+        const exists = data.STREAMS.some((stream) =>
+          stream.disciplineId === discipline.id && stream.groups.indexOf(groupId) !== -1
+        );
+        if (!exists) {
+          const group = data.GROUPS.find((g) => g.id === groupId);
+          data.STREAMS.push({
+            id: `stream-${discipline.id}-${groupId}`,
+            name: `${discipline.shortName || discipline.name} — ${group ? group.code : groupId}`,
+            disciplineId: discipline.id,
+            teacherId: discipline.teacherId,
+            groups: [groupId]
+          });
+        }
+      }
+    }
+  }
+
+  const streamById = new Map(data.STREAMS.map((stream) => [stream.id, stream]));
+  const disciplineById = new Map(data.DISCIPLINES.map((d) => [d.id, d]));
+  Object.keys(data.SCHEDULE).forEach((groupId) => {
+    const slots = Array.isArray(data.SCHEDULE[groupId]) ? data.SCHEDULE[groupId] : [];
+    data.SCHEDULE[groupId] = slots.map((slot) => {
+      if (slot.streamId && streamById.has(slot.streamId)) return slot;
+      const discipline = disciplineById.get(slot.disciplineId);
+      const stream = data.STREAMS.find((item) =>
+        item.disciplineId === slot.disciplineId &&
+        item.groups.indexOf(groupId) !== -1 &&
+        (!slot.teacherId || item.teacherId === slot.teacherId) &&
+        (!discipline || discipline.teacherIds.indexOf(item.teacherId) !== -1)
+      );
+      return { ...slot, ...(stream ? { streamId: stream.id, teacherId: stream.teacherId } : {}) };
+    });
+  });
+
+  return data;
+}
+
+function findStreamForSlot(data, slot, groupId) {
+  if (slot.streamId) {
+    const byId = data.STREAMS.find((stream) => stream.id === slot.streamId);
+    if (byId) return byId;
+  }
+  return data.STREAMS.find((stream) =>
+    stream.disciplineId === slot.disciplineId &&
+    stream.groups.indexOf(groupId) !== -1 &&
+    (!slot.teacherId || stream.teacherId === slot.teacherId)
+  ) || null;
+}
+
+export function createSeedJournalState(dataInput, now = new Date()) {
+  const data = normalizeSnapshotData(dataInput);
   const today = startOfDay(now);
   const disciplineById = new Map(data.DISCIPLINES.map((d) => [d.id, d]));
+  const groupById = new Map(data.GROUPS.map((g) => [g.id, g]));
   const lessons = [];
   const records = {};
 
-  for (const group of data.GROUPS) {
-    const slots = data.SCHEDULE[group.id] || [];
-    const slotsByDiscipline = new Map();
+  const slotsByStream = new Map();
+  const seenSlots = new Set();
+  for (const groupId of Object.keys(data.SCHEDULE)) {
+    for (const slot of data.SCHEDULE[groupId]) {
+      const stream = findStreamForSlot(data, slot, groupId);
+      if (!stream) continue;
+      const key = `${stream.id}|${slot.day}|${slot.pair}|${slot.room || ''}`;
+      if (seenSlots.has(key)) continue;
+      seenSlots.add(key);
+      if (!slotsByStream.has(stream.id)) slotsByStream.set(stream.id, []);
+      slotsByStream.get(stream.id).push({ ...slot, streamId: stream.id, teacherId: stream.teacherId });
+    }
+  }
 
-    for (const slot of slots) {
+  for (const stream of data.STREAMS) {
+    const discipline = disciplineById.get(stream.disciplineId);
+    if (!discipline) continue;
+    const groups = (stream.groups || []).map((id) => groupById.get(id)).filter(Boolean);
+    if (!groups.length) continue;
+    const streamSlots = slotsByStream.get(stream.id) || [];
+    if (!streamSlots.length) continue;
+
+    const slotsByDiscipline = new Map();
+    for (const slot of streamSlots) {
       if (!slotsByDiscipline.has(slot.disciplineId)) slotsByDiscipline.set(slot.disciplineId, []);
       slotsByDiscipline.get(slot.disciplineId).push(slot);
     }
 
     for (const [disciplineId, disciplineSlots] of slotsByDiscipline.entries()) {
-      const discipline = disciplineById.get(disciplineId);
-      if (!discipline) continue;
-
       const events = [];
       for (let back = 0; back < 84; back++) {
         const date = addDays(today, -back);
@@ -156,28 +328,32 @@ export function createSeedJournalState(data, now = new Date()) {
 
       picked.forEach((event, lessonIndex) => {
         const lesson = {
-          id: `${group.id}-${disciplineId}-${event.date}-${event.slot.pair}`,
-          groupId: group.id,
+          id: `${stream.id}-${event.date}-${event.slot.pair}`,
+          streamId: stream.id,
           disciplineId,
+          teacherId: stream.teacherId,
+          groupIds: groups.map((g) => g.id),
           date: event.date,
           pair: event.slot.pair,
           type: event.slot.type,
           room: event.slot.room || '',
           topic: discipline.topics && discipline.topics.length
             ? discipline.topics[lessonIndex % discipline.topics.length]
-            : 'Тема не указана',
+            : 'Тема не указана'
         };
         lessons.push(lesson);
 
         const lessonRecords = {};
-        group.students.forEach((student, studentIndex) => {
-          const marks = [
-            seedAttendance(student, studentIndex, lesson, lessonIndex, 0),
-            seedAttendance(student, studentIndex, lesson, lessonIndex, 1),
-          ];
-          const grade = seedGrade(student, studentIndex, lesson, marks);
-          const note = seedNote(student, lesson, marks);
-          lessonRecords[student.id] = { grade, marks, note };
+        groups.forEach((group) => {
+          group.students.forEach((student, studentIndex) => {
+            const marks = [
+              seedAttendance(student, studentIndex, lesson, lessonIndex, 0),
+              seedAttendance(student, studentIndex, lesson, lessonIndex, 1),
+            ];
+            const grade = seedGrade(student, studentIndex, lesson, marks);
+            const note = seedNote(student, lesson, marks);
+            lessonRecords[student.id] = { grade, marks, note };
+          });
         });
         records[lesson.id] = lessonRecords;
       });
@@ -187,7 +363,7 @@ export function createSeedJournalState(data, now = new Date()) {
   lessons.sort((a, b) =>
     a.date.localeCompare(b.date) ||
     a.pair - b.pair ||
-    a.groupId.localeCompare(b.groupId) ||
+    a.streamId.localeCompare(b.streamId) ||
     a.disciplineId.localeCompare(b.disciplineId)
   );
 

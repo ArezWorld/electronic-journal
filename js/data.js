@@ -276,6 +276,7 @@
       name: 'Иностранный язык',
       shortName: 'Иностранный язык',
       teacherId: 'eliseeva',
+      teacherIds: ['eliseeva', 'nechetov'],
       departmentId: 'gisen',
       groups: ['pi-24', 'ee-24'],
       color: 'amber',
@@ -588,11 +589,70 @@
     ]
   };
 
+  /* ------------------------------------------------------------------ */
+  /* Аудитории и их вместимость                                          */
+  /* Используются для проверки количества студентов в потоке.           */
+  /* ------------------------------------------------------------------ */
+
+  const ROOMS = [
+    { name: '112', capacity: 30 },
+    { name: '128', capacity: 16 },
+    { name: '135', capacity: 28 },
+    { name: '201', capacity: 30 },
+    { name: '209', capacity: 16 },
+    { name: '214', capacity: 36 },
+    { name: '305', capacity: 16 },
+    { name: '309', capacity: 40 },
+    { name: '402', capacity: 14 },
+    { name: '404', capacity: 25 },
+    { name: '406', capacity: 25 }
+  ];
+
+  /* ------------------------------------------------------------------ */
+  /* Потоки: одна или несколько учебных групп на одной паре             */
+  /* у одного преподавателя.                                             */
+  /* ------------------------------------------------------------------ */
+
+  DISCIPLINES.forEach(function (discipline) {
+    if (!Array.isArray(discipline.teacherIds) || !discipline.teacherIds.length) {
+      discipline.teacherIds = [discipline.teacherId];
+    }
+    if (!discipline.teacherId || discipline.teacherIds.indexOf(discipline.teacherId) === -1) {
+      discipline.teacherId = discipline.teacherIds[0];
+    }
+  });
+
+  const STREAMS = [];
+  DISCIPLINES.forEach(function (discipline) {
+    (discipline.groups || []).forEach(function (groupId) {
+      const group = GROUPS.find(function (item) { return item.id === groupId; });
+      const groupCode = group ? group.code : groupId;
+      STREAMS.push({
+        id: 'stream-' + discipline.id + '-' + groupId,
+        name: discipline.shortName + ' — ' + groupCode,
+        disciplineId: discipline.id,
+        teacherId: discipline.teacherId,
+        groups: [groupId]
+      });
+    });
+  });
+
+  Object.keys(SCHEDULE).forEach(function (groupId) {
+    SCHEDULE[groupId].forEach(function (slot) {
+      const stream = STREAMS.find(function (item) {
+        return item.disciplineId === slot.disciplineId && item.groups.indexOf(groupId) !== -1;
+      });
+      if (stream) slot.streamId = stream.id;
+    });
+  });
+
   window.JOURNAL_DATA = {
     DEPARTMENTS: DEPARTMENTS,
     TEACHERS: TEACHERS,
     GROUPS: GROUPS,
     DISCIPLINES: DISCIPLINES,
+    ROOMS: ROOMS,
+    STREAMS: STREAMS,
     DAYS: DAYS,
     LESSON_TYPES: LESSON_TYPES,
     BELLS: BELLS,

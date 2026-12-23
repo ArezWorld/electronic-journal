@@ -3340,3 +3340,31 @@ select.input {
     break-inside: avoid;
   }
 }
+
+/* Проверки потоков, аудиторий и несколько преподавателей */
+.field--teacher { flex: 0 1 300px; }
+.field-hint--warn { color: var(--red) !important; font-weight: 600; }
+.lesson-stream {
+  display: block;
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--brand-dark);
+  font-weight: 600;
+}
+.chart-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 4px 6px;
+}
+.chart-fallback__row {
+  display: grid;
+  grid-template-columns: 64px 1fr 42px;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+}
+.chart-fallback__label { font-weight: 600; color: var(--ink); }
+.chart-fallback__track { height: 22px; background: #eef1f6; display: block; }
+.chart-fallback__fill { display: block; height: 100%; }
+.chart-fallback__value { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }

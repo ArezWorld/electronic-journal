@@ -287,6 +287,21 @@
 
         <div class="form-row">
           <div class="field">
+            <label class="field__label" for="lessonTeacher">Преподаватель</label>
+            <div class="select-wrap">
+              <select class="input" id="lessonTeacher" required></select>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="lessonRoom">Аудитория</label>
+            <div class="select-wrap">
+              <select class="input" id="lessonRoom" required></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
             <label class="field__label" for="lessonType">Тип занятия</label>
             <div class="select-wrap">
               <select class="input" id="lessonType" required>
@@ -297,8 +312,8 @@
             </div>
           </div>
           <div class="field">
-            <label class="field__label" for="lessonRoom">Аудитория <span class="opt">— необязательно</span></label>
-            <input class="input" id="lessonRoom" type="text" maxlength="20" placeholder="Например, 309">
+            <div class="field__label">Поток</div>
+            <div class="teacher-line" id="lessonTeacherLine"></div>
           </div>
         </div>
 
@@ -306,8 +321,6 @@
           <label class="field__label" for="lessonTopic">Тема занятия <span class="opt">— необязательно</span></label>
           <textarea class="input" id="lessonTopic" rows="2" maxlength="140" placeholder="Например: Реляционная модель данных"></textarea>
         </div>
-
-        <div class="teacher-line" id="lessonTeacherLine"></div>
 
         <label class="checkbox" id="lessonMarkAllWrap">
           <input type="checkbox" id="lessonMarkAll" checked>

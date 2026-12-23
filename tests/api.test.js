@@ -64,7 +64,7 @@ describe('Electronic Journal REST API & SQLite backend', () => {
     assert.equal(pkgFile.status, 404);
   });
 
-  test('bootstrap returns seeded departments, teachers, groups, schedule with IDs, and lessons', async () => {
+  test('bootstrap returns seeded departments, teachers, groups, schedule with IDs, streams, rooms and lessons', async () => {
     const res = await api('/api/bootstrap');
     assert.equal(res.status, 200);
     assert.equal(res.data.user, null);
@@ -72,9 +72,15 @@ describe('Electronic Journal REST API & SQLite backend', () => {
     assert.ok(res.data.data.TEACHERS.length >= 49);
     assert.ok(res.data.data.GROUPS.length >= 4);
     assert.ok(res.data.data.BELLS.length === 8);
+    assert.ok(res.data.data.ROOMS.length >= 10);
+    assert.ok(res.data.data.STREAMS.length >= 15);
+    assert.ok(Array.isArray(res.data.data.DISCIPLINES.find((d) => d.id === 'english').teacherIds));
+    assert.equal(res.data.data.DISCIPLINES.find((d) => d.id === 'english').teacherIds.length, 2);
     assert.ok(res.data.state.lessons.length > 0);
+    assert.ok(Array.isArray(res.data.state.lessons[0].groupIds));
     const firstSlot = res.data.data.SCHEDULE['pi-24'][0];
     assert.ok(firstSlot && typeof firstSlot.id === 'string' && firstSlot.id.length > 0);
+    assert.ok(firstSlot.streamId && firstSlot.teacherId && Array.isArray(firstSlot.groupIds));
   });
 
   test('admin endpoints reject unauthenticated requests with 401', async () => {
@@ -117,8 +123,9 @@ describe('Electronic Journal REST API & SQLite backend', () => {
       body: {
         groupId: 'pi-24',
         disciplineId: 'databases',
-        date: '2026-12-20',
-        pair: 6,
+        teacherId: 'bazhukov',
+        date: '2026-12-21',
+        pair: 7,
         type: 'practice',
         room: '309',
         topic: 'Тестовое занятие',
@@ -129,18 +136,36 @@ describe('Electronic Journal REST API & SQLite backend', () => {
     const lessonId = created.data.lesson.id;
     assert.ok(created.data.records['pi-01']);
     assert.deepEqual(created.data.records['pi-01'].marks, ['present', 'present']);
+    assert.ok(created.data.lesson.teacherId === 'bazhukov');
+    assert.ok(created.data.lesson.streamId);
 
     const dup = await api('/api/lessons', {
       method: 'POST',
       body: {
         groupId: 'pi-24',
         disciplineId: 'databases',
-        date: '2026-12-20',
-        pair: 6,
+        teacherId: 'bazhukov',
+        date: '2026-12-21',
+        pair: 7,
         type: 'lecture',
+        room: '309',
       },
     });
     assert.equal(dup.status, 409);
+
+    const sunday = await api('/api/lessons', {
+      method: 'POST',
+      body: {
+        groupId: 'pi-24',
+        disciplineId: 'databases',
+        teacherId: 'bazhukov',
+        date: '2026-12-20',
+        pair: 8,
+        type: 'lecture',
+        room: '309',
+      },
+    });
+    assert.equal(sunday.status, 400);
 
     const invalidGrade = await api(`/api/lessons/${lessonId}/records/pi-01`, {
       method: 'PUT',
@@ -245,6 +270,220 @@ describe('Electronic Journal REST API & SQLite backend', () => {
       cookie: adminCookie,
     });
     assert.equal(delGroup.status, 200);
+  });
+
+  test('discipline supports multiple teachers', async () => {
+    const snap = await api('/api/bootstrap');
+    const english = snap.data.data.DISCIPLINES.find((d) => d.id === 'english');
+    const update = await api('/api/admin/disciplines/english', {
+      method: 'PUT',
+      cookie: adminCookie,
+      body: {
+        name: english.name,
+        shortName: english.shortName,
+        teacherIds: ['eliseeva', 'nechetov'],
+        departmentId: english.departmentId,
+        groups: ['pi-24', 'ee-24'],
+        color: english.color,
+        control: english.control,
+        topics: english.topics,
+      },
+    });
+    assert.equal(update.status, 200);
+    assert.deepEqual(update.data.discipline.teacherIds, ['eliseeva', 'nechetov']);
+    const after = await api('/api/bootstrap');
+    const updated = after.data.data.DISCIPLINES.find((d) => d.id === 'english');
+    assert.deepEqual(updated.teacherIds, ['eliseeva', 'nechetov']);
+  });
+
+  test('streams combine groups and validate teacher, room, group conflicts and capacity', async () => {
+    const combined = await api('/api/admin/streams', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        name: 'Английский язык — ПИ-24 + ЭЭ-24',
+        disciplineId: 'english',
+        teacherId: 'eliseeva',
+        groups: ['pi-24', 'ee-24'],
+      },
+    });
+    assert.equal(combined.status, 201);
+    const combinedId = combined.data.stream.id;
+
+    const second = await api('/api/admin/streams', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { disciplineId: 'english', teacherId: 'eliseeva', groups: ['mt-24'] },
+    });
+    assert.equal(second.status, 201);
+    const secondId = second.data.stream.id;
+
+    const third = await api('/api/admin/streams', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { disciplineId: 'english', teacherId: 'nechetov', groups: ['ek-24'] },
+    });
+    assert.equal(third.status, 201);
+    const thirdId = third.data.stream.id;
+
+    // Вместимость аудитории 402 — 14 мест, в потоке 23 студента.
+    const tooMany = await api('/api/admin/schedule', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { streamId: combinedId, day: 6, pair: 7, type: 'lecture', room: '402' },
+    });
+    assert.equal(tooMany.status, 409);
+
+    const slot = await api('/api/admin/schedule', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { streamId: combinedId, day: 6, pair: 7, type: 'lecture', room: '309' },
+    });
+    assert.equal(slot.status, 201);
+    const slotId = slot.data.slot.id;
+
+    // Дублирование пары потока.
+    const dupStream = await api('/api/admin/schedule', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { streamId: combinedId, day: 6, pair: 7, type: 'lecture', room: '214' },
+    });
+    assert.equal(dupStream.status, 409);
+
+    // Конфликт преподавателя: у eliseeva уже стоит пара в этот день.
+    const teacherConflict = await api('/api/admin/schedule', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { streamId: secondId, day: 6, pair: 7, type: 'practice', room: '214' },
+    });
+    assert.equal(teacherConflict.status, 409);
+
+    // Конфликт аудитории: 309 занята другим потоком.
+    const roomConflict = await api('/api/admin/schedule', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { streamId: thirdId, day: 6, pair: 7, type: 'practice', room: '309' },
+    });
+    assert.equal(roomConflict.status, 409);
+
+    // Занятие сразу для объединённого потока: записи создаются для студентов обеих групп.
+    const lesson = await api('/api/lessons', {
+      method: 'POST',
+      body: {
+        streamId: combinedId,
+        date: '2026-12-26',
+        pair: 8,
+        type: 'lecture',
+        room: '309',
+        topic: 'Потоковое занятие',
+        markAllPresent: true,
+      },
+    });
+    assert.equal(lesson.status, 201);
+    assert.deepEqual(lesson.data.lesson.groupIds.slice().sort(), ['ee-24', 'pi-24']);
+    assert.ok(lesson.data.records['pi-01']);
+    assert.ok(lesson.data.records['ee-01']);
+    const lessonId = lesson.data.lesson.id;
+
+    const lessonTooMany = await api('/api/lessons', {
+      method: 'POST',
+      body: {
+        streamId: combinedId,
+        date: '2026-12-26',
+        pair: 7,
+        type: 'lecture',
+        room: '402',
+        topic: 'Мало мест',
+      },
+    });
+    assert.equal(lessonTooMany.status, 409);
+
+    // Конфликт аудитории занятия с другим потоком.
+    const lessonRoomConflict = await api('/api/lessons', {
+      method: 'POST',
+      body: {
+        groupId: 'ek-24',
+        disciplineId: 'economics',
+        teacherId: 'izmailova',
+        date: '2026-12-26',
+        pair: 8,
+        type: 'practice',
+        room: '309',
+      },
+    });
+    assert.equal(lessonRoomConflict.status, 409);
+
+    // Конфликт преподавателя занятия.
+    const lessonTeacherConflict = await api('/api/lessons', {
+      method: 'POST',
+      body: {
+        groupId: 'mt-24',
+        disciplineId: 'english',
+        teacherId: 'eliseeva',
+        date: '2026-12-26',
+        pair: 8,
+        type: 'practice',
+        room: '214',
+      },
+    });
+    assert.equal(lessonTeacherConflict.status, 409);
+
+    // Запись студента из второй группы потока принимается.
+    const eeRecord = await api(`/api/lessons/${lessonId}/records/ee-01`, {
+      method: 'PUT',
+      body: { grade: 4, marks: ['present', 'late'], note: '' },
+    });
+    assert.equal(eeRecord.status, 200);
+    assert.deepEqual(eeRecord.data.record.marks, ['present', 'late']);
+
+    // Удаляем тестовые данные.
+    assert.equal((await api(`/api/lessons/${lessonId}`, { method: 'DELETE' })).status, 200);
+    assert.equal((await api(`/api/admin/schedule/${slotId}`, { method: 'DELETE', cookie: adminCookie })).status, 200);
+    assert.equal((await api(`/api/admin/streams/${combinedId}`, { method: 'DELETE', cookie: adminCookie })).status, 200);
+    assert.equal((await api(`/api/admin/streams/${secondId}`, { method: 'DELETE', cookie: adminCookie })).status, 200);
+    assert.equal((await api(`/api/admin/streams/${thirdId}`, { method: 'DELETE', cookie: adminCookie })).status, 200);
+    const snap = await api('/api/bootstrap');
+    const english = snap.data.data.DISCIPLINES.find((d) => d.id === 'english');
+    await api('/api/admin/disciplines/english', {
+      method: 'PUT',
+      cookie: adminCookie,
+      body: {
+        name: english.name,
+        shortName: english.shortName,
+        teacherIds: ['eliseeva', 'nechetov'],
+        departmentId: english.departmentId,
+        groups: ['pi-24', 'ee-24'],
+        color: english.color,
+        control: english.control,
+        topics: english.topics,
+      },
+    });
+  });
+
+  test('adding a student respects room capacity of existing streams', async () => {
+    // В ПИ-24 12 студентов, поток английского языка стоит в аудитории 402 (14 мест).
+    const first = await api('/api/admin/groups/pi-24/students', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { name: 'Тестовый Студент Первый' },
+    });
+    const second = await api('/api/admin/groups/pi-24/students', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { name: 'Тестовый Студент Второй' },
+    });
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+
+    const overflow = await api('/api/admin/groups/pi-24/students', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { name: 'Тестовый Студент Третий' },
+    });
+    assert.equal(overflow.status, 409);
+
+    await api(`/api/admin/students/${first.data.student.id}`, { method: 'DELETE', cookie: adminCookie });
+    await api(`/api/admin/students/${second.data.student.id}`, { method: 'DELETE', cookie: adminCookie });
   });
 
   test('backup and restore round-trip works inside SQLite transaction', async () => {

@@ -13,7 +13,7 @@
   'use strict';
 
   const DATA = window.JOURNAL_DATA;
-  const DATA_KEYS = ['DEPARTMENTS', 'TEACHERS', 'GROUPS', 'DISCIPLINES', 'DAYS', 'LESSON_TYPES', 'BELLS', 'DAY_PAIRS', 'SCHEDULE'];
+  const DATA_KEYS = ['DEPARTMENTS', 'TEACHERS', 'GROUPS', 'DISCIPLINES', 'ROOMS', 'STREAMS', 'DAYS', 'LESSON_TYPES', 'BELLS', 'DAY_PAIRS', 'SCHEDULE'];
   const MARK_VALUES = ['present', 'absent', 'excused', 'late'];
 
   function isValidGrade(value) {
@@ -58,6 +58,7 @@
   let disciplineById = {};
   let departmentById = {};
   let studentById = {};
+  let streamById = {};
 
   function rebuildLookups() {
     groupById = {};
@@ -65,6 +66,7 @@
     disciplineById = {};
     departmentById = {};
     studentById = {};
+    streamById = {};
 
     (DATA.GROUPS || []).forEach(function (group) {
       groupById[group.id] = group;
@@ -75,6 +77,7 @@
     (DATA.TEACHERS || []).forEach(function (teacher) { teacherById[teacher.id] = teacher; });
     (DATA.DISCIPLINES || []).forEach(function (discipline) { disciplineById[discipline.id] = discipline; });
     (DATA.DEPARTMENTS || []).forEach(function (department) { departmentById[department.id] = department; });
+    (DATA.STREAMS || []).forEach(function (stream) { streamById[stream.id] = stream; });
   }
   rebuildLookups();
 
@@ -82,7 +85,29 @@
   function getTeacher(id) { return teacherById[id] || null; }
   function getDiscipline(id) { return disciplineById[id] || null; }
   function getDepartment(id) { return departmentById[id] || null; }
+  function getStream(id) { return streamById[id] || null; }
   function findStudent(id) { return studentById[id] || null; }
+
+  function getDisciplineTeacherIds(discipline) {
+    if (!discipline) return [];
+    if (Array.isArray(discipline.teacherIds) && discipline.teacherIds.length) return discipline.teacherIds.slice();
+    return discipline.teacherId ? [discipline.teacherId] : [];
+  }
+
+  function getDisciplineTeachers(discipline) {
+    return getDisciplineTeacherIds(discipline)
+      .map(function (id) { return teacherById[id]; })
+      .filter(Boolean);
+  }
+
+  function getLessonGroupIds(lesson) {
+    if (lesson && Array.isArray(lesson.groupIds) && lesson.groupIds.length) return lesson.groupIds;
+    return lesson && lesson.groupId ? [lesson.groupId] : [];
+  }
+
+  function lessonIncludesGroup(lesson, groupId) {
+    return getLessonGroupIds(lesson).indexOf(groupId) !== -1;
+  }
 
   function getDisciplinesForGroup(groupId) {
     return DATA.DISCIPLINES.filter(function (d) { return d.groups.indexOf(groupId) !== -1; });
@@ -91,7 +116,7 @@
   function getLessonsFor(groupId, disciplineId, state) {
     return state.lessons
       .filter(function (lesson) {
-        return lesson.groupId === groupId && lesson.disciplineId === disciplineId;
+        return lessonIncludesGroup(lesson, groupId) && lesson.disciplineId === disciplineId;
       })
       .sort(compareLessons);
   }
@@ -100,7 +125,7 @@
     return (
       a.date.localeCompare(b.date) ||
       a.pair - b.pair ||
-      a.groupId.localeCompare(b.groupId) ||
+      String(a.streamId || a.groupId || '').localeCompare(String(b.streamId || b.groupId || '')) ||
       a.disciplineId.localeCompare(b.disciplineId)
     );
   }
@@ -198,7 +223,8 @@
   /*
    * Итоги одного студента по переданному списку занятий.
    * В каждой паре два часа, поэтому учитываются обе отметки посещения.
-   * Посещаемость = (присутствовал + опоздал) / отмеченные часы.
+   * Посещаемость = (присутствовал + опоздал) / все часы занятий (включая
+   * ещё не отмеченные). Так посещаемость и пропуски считаются по одной базе.
    */
   function getStudentStats(state, studentId, lessons) {
     let gradeSum = 0;
@@ -234,19 +260,20 @@
       });
     });
 
+    const total = lessons.length * 2;
     return {
       gradeSum: gradeSum,
       gradeCount: gradeCount,
       avgGrade: gradeCount ? gradeSum / gradeCount : null,
       marked: marked,
       attended: attended,
-      attendancePct: marked ? Math.round((attended / marked) * 100) : null,
+      attendancePct: total ? Math.round((attended / total) * 100) : null,
       present: present,
       late: late,
       unexcused: unexcused,
       excused: excused,
-      unmarked: unmarked,
-      total: lessons.length * 2
+      unmarked: Math.max(0, total - marked),
+      total: total
     };
   }
 
@@ -274,15 +301,17 @@
       });
     });
 
+    const total = students.length * 2;
     return {
       avgGrade: gradeCount ? gradeSum / gradeCount : null,
       gradeCount: gradeCount,
       marked: marked,
       attended: attended,
-      attendancePct: marked ? Math.round((attended / marked) * 100) : null,
+      attendancePct: total ? Math.round((attended / total) * 100) : null,
       unexcused: unexcused,
       excused: excused,
-      total: students.length * 2
+      unmarked: Math.max(0, total - marked),
+      total: total
     };
   }
 
@@ -307,16 +336,19 @@
     return reasons;
   }
 
-  function getJournalStats(state, groupId, disciplineId) {
+  function getJournalStats(state, groupId, disciplineId, teacherId) {
     const group = getGroup(groupId);
     if (!group) {
-      return { lessonsCount: 0, studentsCount: 0, avgGrade: null, gradeCount: 0, attendancePct: null, marked: 0, attended: 0, riskCount: 0, criticalCount: 0 };
+      return { lessonsCount: 0, studentsCount: 0, avgGrade: null, gradeCount: 0, attendancePct: null, marked: 0, attended: 0, totalHours: 0, riskCount: 0, criticalCount: 0 };
     }
-    const lessons = getLessonsFor(groupId, disciplineId, state);
+    const lessons = getLessonsFor(groupId, disciplineId, state).filter(function (lesson) {
+      return !teacherId || teacherId === 'all' || lesson.teacherId === teacherId;
+    });
     let gradeSum = 0;
     let gradeCount = 0;
     let marked = 0;
     let attended = 0;
+    let totalHours = 0;
     let riskCount = 0;
     let criticalCount = 0;
 
@@ -327,6 +359,7 @@
       gradeCount += stats.gradeCount;
       marked += stats.marked;
       attended += stats.attended;
+      totalHours += stats.total;
       if (risk === 'risk') riskCount++;
       if (risk === 'critical') { riskCount++; criticalCount++; }
     });
@@ -336,9 +369,10 @@
       studentsCount: group.students.length,
       avgGrade: gradeCount ? gradeSum / gradeCount : null,
       gradeCount: gradeCount,
-      attendancePct: marked ? Math.round((attended / marked) * 100) : null,
+      attendancePct: totalHours ? Math.round((attended / totalHours) * 100) : null,
       marked: marked,
       attended: attended,
+      totalHours: totalHours,
       riskCount: riskCount,
       criticalCount: criticalCount
     };
@@ -353,7 +387,7 @@
     const rows = [];
 
     groups.forEach(function (group) {
-      const lessons = state.lessons.filter(function (lesson) { return lesson.groupId === group.id; });
+      const lessons = state.lessons.filter(function (lesson) { return lessonIncludesGroup(lesson, group.id); });
       group.students.forEach(function (student) {
         const stats = getStudentStats(state, student.id, lessons);
         rows.push({
@@ -391,7 +425,7 @@
 
     groups.forEach(function (group) {
       state.lessons.forEach(function (lesson) {
-        if (lesson.groupId !== group.id) return;
+        if (!lessonIncludesGroup(lesson, group.id)) return;
         const lessonRecords = state.records[lesson.id] || {};
         Object.keys(lessonRecords).forEach(function (studentId) {
           const grade = lessonRecords[studentId].grade;
@@ -417,6 +451,7 @@
       attendancePct: null,
       marked: 0,
       attended: 0,
+      totalHours: 0,
       riskCount: 0,
       criticalCount: 0,
       riskOnlyCount: 0,
@@ -428,12 +463,14 @@
     let gradeCount = 0;
     let marked = 0;
     let attended = 0;
+    let totalHours = 0;
 
     rows.forEach(function (row) {
       gradeSum += row.stats.gradeSum;
       gradeCount += row.stats.gradeCount;
       marked += row.stats.marked;
       attended += row.stats.attended;
+      totalHours += row.stats.total;
       if (row.risk === 'critical') summary.criticalCount++;
       if (row.risk !== 'ok') summary.riskCount++;
     });
@@ -441,8 +478,9 @@
     summary.gradeCount = gradeCount;
     summary.marked = marked;
     summary.attended = attended;
+    summary.totalHours = totalHours;
     summary.avgGrade = gradeCount ? gradeSum / gradeCount : null;
-    summary.attendancePct = marked ? Math.round((attended / marked) * 100) : null;
+    summary.attendancePct = totalHours ? Math.round((attended / totalHours) * 100) : null;
     summary.riskOnlyCount = summary.riskCount - summary.criticalCount;
 
     const groups = groupId === 'all' ? DATA.GROUPS : [getGroup(groupId)].filter(Boolean);
@@ -450,21 +488,21 @@
       const groupRows = rows.filter(function (row) { return row.group.id === group.id; });
       let gSum = 0;
       let gCount = 0;
-      let gMarked = 0;
       let gAttended = 0;
+      let gTotal = 0;
       let gRisk = 0;
       groupRows.forEach(function (row) {
         gSum += row.stats.gradeSum;
         gCount += row.stats.gradeCount;
-        gMarked += row.stats.marked;
         gAttended += row.stats.attended;
+        gTotal += row.stats.total;
         if (row.risk !== 'ok') gRisk++;
       });
       return {
         group: group,
         studentsCount: group.students.length,
         avgGrade: gCount ? gSum / gCount : null,
-        attendancePct: gMarked ? Math.round((gAttended / gMarked) * 100) : null,
+        attendancePct: gTotal ? Math.round((gAttended / gTotal) * 100) : null,
         riskCount: gRisk
       };
     });
@@ -479,7 +517,12 @@
     getTeacher: getTeacher,
     getDiscipline: getDiscipline,
     getDepartment: getDepartment,
+    getStream: getStream,
     findStudent: findStudent,
+    getDisciplineTeacherIds: getDisciplineTeacherIds,
+    getDisciplineTeachers: getDisciplineTeachers,
+    getLessonGroupIds: getLessonGroupIds,
+    lessonIncludesGroup: lessonIncludesGroup,
     getDisciplinesForGroup: getDisciplinesForGroup,
     getLessonsFor: getLessonsFor,
     compareLessons: compareLessons,
